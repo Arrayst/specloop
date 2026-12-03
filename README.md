@@ -5,6 +5,16 @@
 - 스킬 본문: [skills/specloop/SKILL.md](skills/specloop/SKILL.md)
 - 설계 배경: [docs/스펙주도_개발구조_정리_v0.3.md](docs/스펙주도_개발구조_정리_v0.3.md)
 
+## 함께 든 스킬
+
+| 스킬 | 언제 | 부르기 |
+|---|---|---|
+| [test-prune](skills/test-prune/SKILL.md) | 전체 테스트가 느려 병목일 때. 지키는 동작은 그대로 두고 시간 상위 테스트부터 정리 | `/test-prune` |
+| [meeting-notes](skills/meeting-notes/SKILL.md) | 회의 STT로 결정/할 일/미정 중심 회의록 작성 | `/meeting-notes` |
+| [review-meeting-notes](skills/review-meeting-notes/SKILL.md) | meeting-notes 6단계에서 새 서브에이전트가 STT와 대조 리뷰 | meeting-notes가 부름 |
+
+meeting-notes의 `stt-glossary.md`(STT 오인식 사전)는 예시 한 줄만 들어 있다. 팀마다 채운다.
+
 ## 설치
 
 플러그인으로:

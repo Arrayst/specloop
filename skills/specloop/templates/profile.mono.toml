@@ -1,0 +1,50 @@
+# specloop 프로필 — 모노레포 예시. 형식: ~/.claude/skills/specloop/references/profile.md
+name = "my-project"
+layout = "mono"
+strength = "full"
+
+[ids]
+ticket   = '[A-Z][A-Z0-9]+-\d+'
+plan     = '(?:FRD|POL|MSG|EVT)-[A-Z0-9]+-\d{3,4}'
+scenario = 'SCN-[A-Z0-9]+-\d{3,4}'
+
+[spec]
+home = "."
+openspec_dir = "openspec"
+lock_file = ""
+
+[plan]
+root = "docs/plan"          # TODO: 기획 정본 위치
+globs = ["**/*.md"]
+priority = ["CHG", "FRD", "POL", "MSG"]
+
+[[surfaces]]
+name = "server"
+root = "server"
+behavior = ["server/src/main/**/controller/**", "server/src/main/**/dto/**", "server/src/main/**/service/**"]
+tests = ["server/src/test/**"]
+build = "cd server && ./gradlew build -x test"
+test = "cd server && ./gradlew test"
+results = ["server/build/test-results/**/*.xml"]
+
+[[surfaces]]
+name = "web"
+root = "web"
+behavior = ["web/src/**/*.vue", "web/src/**/api/**"]
+tests = ["web/src/**/*.test.*", "web/e2e/**"]
+build = "cd web && pnpm build"
+test = "cd web && pnpm vitest run --reporter=junit --outputFile=test-results/junit.xml"
+results = ["web/test-results/*.xml"]
+
+[grades]
+forbidden = ["**/db/migration/**", "**/security/**", "**/auth/**", "**/*Dto.java", "**/*Controller.java"]
+human = ["**/messages/**", "**/i18n/**", "**/validation/**"]
+fast = []
+
+[gates]
+asm_cap = 3
+asm_expiry_days = 5
+hotfix_days = 3
+base = "origin/develop"
+
+nonfunctional = []

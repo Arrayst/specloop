@@ -1,0 +1,42 @@
+# specloop 프로필 — 멀티레포 코드 저장소 예시(api 저장소).
+# 스펙 집 저장소에는 spec.home = "." 인 프로필을 따로 둔다.
+name = "my-project-api"
+layout = "multi"
+strength = "full"
+
+[ids]
+ticket   = '[A-Z][A-Z0-9]+-\d+'
+plan     = '(?:FRD|POL|MSG|EVT)-[A-Z0-9]+-\d{3,4}'
+scenario = 'SCN-[A-Z0-9]+-\d{3,4}'
+
+[spec]
+home = "../my-project-spec"     # TODO: 스펙 집 저장소 경로 (이 저장소가 스펙 집이면 ".")
+openspec_dir = "openspec"
+lock_file = ".specloop/spec.lock"   # 스펙 집 커밋 SHA 한 줄
+
+[plan]
+root = "../my-project-planning"  # TODO
+globs = ["**/*.md"]
+priority = ["CHG", "FRD", "POL", "MSG"]
+
+[[surfaces]]
+name = "api"
+root = "."
+behavior = ["src/main/**/controller/**", "src/main/**/dto/**", "src/main/**/service/**"]
+tests = ["src/test/**"]
+build = "./gradlew build -x test"
+test = "./gradlew test"
+results = ["build/test-results/**/*.xml"]
+
+[grades]
+forbidden = ["**/db/migration/**", "**/security/**", "**/*Dto.java", "**/*Controller.java"]
+human = ["**/messages/**"]
+fast = []
+
+[gates]
+asm_cap = 3
+asm_expiry_days = 5
+hotfix_days = 3
+base = "origin/develop"
+
+nonfunctional = []

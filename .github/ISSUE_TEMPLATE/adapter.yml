@@ -1,0 +1,23 @@
+name: 트래커 어댑터
+description: 새 이슈 트래커 어댑터 제안 (Linear, Redmine, Notion…)
+labels: [adapter]
+body:
+  - type: input
+    id: tracker
+    attributes:
+      label: 트래커
+    validations:
+      required: true
+  - type: textarea
+    id: contract
+    attributes:
+      label: 어댑터 다섯 칸
+      description: references/integrations.md 「계약」 참고. 모르는 칸은 비워 두세요.
+      value: |
+        - 키 모양:
+        - 읽기 (도구·명령):
+        - change id:
+        - 알리기:
+        - 상태:
+    validations:
+      required: true

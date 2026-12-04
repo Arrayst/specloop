@@ -1,0 +1,28 @@
+name: 제안
+description: 새 기능, 규칙 변경, 단계 추가
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 어떤 문제를 겪었나
+      description: 한 바퀴를 돌다 막히거나 번거로웠던 실제 상황
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 제안
+    validations:
+      required: true
+  - type: textarea
+    id: cost
+    attributes:
+      label: 사람이 들이는 시간
+      description: 이 제안이 사람의 검토·기록 시간을 늘리나 줄이나? (규칙이 늘면 비용도 는다)
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: 범위
+      options:
+        - label: 특정 트래커·호스팅·언어에 묶이지 않는다 (묶인다면 어댑터·프로필로 뺄 수 있다)

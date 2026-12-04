@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: OpenSpec 자체 문제
+    url: https://github.com/Fission-AI/OpenSpec/issues
+    about: openspec CLI·형식 문제는 OpenSpec 저장소로

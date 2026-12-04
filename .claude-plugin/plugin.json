@@ -1,9 +1,19 @@
 {
   "name": "specloop",
   "displayName": "specloop — 스펙 한 바퀴",
-  "version": "0.1.0",
-  "description": "지라 티켓 하나를 기획→OpenSpec 스펙→코딩→검토 문서 1개→같은 MR 아카이브→닫기까지 돌린다. 결정 등급은 파일 경로로, CI 관문 3개(아카이브 누락·스펙 없는 동작 변경·시나리오 실행)는 스크립트로 검사한다.",
-  "author": { "name": "Arrayst" },
+  "version": "0.2.0",
+  "description": "OpenSpec change 하나를 구현→review.md 보고·사람 답→코드·스펙·기획 반영→TC 자동 구축·관리→archive까지 한 바퀴 돌린다. 트래커(지라·GitHub·GitLab)와 호스팅은 어댑터로 붙여 쓴다.",
+  "author": {
+    "name": "Arrayst"
+  },
   "homepage": "https://github.com/Arrayst/specloop",
-  "keywords": ["openspec", "spec-driven", "traceability", "harness", "jira"]
+  "keywords": [
+    "openspec",
+    "spec-driven",
+    "test-cases",
+    "traceability",
+    "claude-code-skill"
+  ],
+  "license": "MIT",
+  "repository": "https://github.com/Arrayst/specloop"
 }

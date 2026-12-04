@@ -1,11 +1,13 @@
 {
   "name": "specloop",
-  "owner": { "name": "Arrayst" },
+  "owner": {
+    "name": "Arrayst"
+  },
   "plugins": [
     {
       "name": "specloop",
       "source": "./",
-      "description": "스펙 주도 한 바퀴(티켓 하나): 기획→스펙→코딩→사람 결정→맞춤→닫기. 공통 규칙 + 프로젝트 프로필(모노·멀티레포)"
+      "description": "OpenSpec 위의 한 바퀴: 구현→review.md 보고·답→스펙·기획 반영→TC 자동 관리→archive"
     }
   ]
 }

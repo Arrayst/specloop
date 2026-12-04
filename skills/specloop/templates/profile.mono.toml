@@ -1,10 +1,11 @@
-# specloop 프로필 — 모노레포 예시. 형식: ~/.claude/skills/specloop/references/profile.md
+# specloop 프로필 — 모노레포 예시. 형식: specloop 스킬 폴더의 references/profile.md
+# glob·명령은 모두 저장소 루트 기준. 최상위 키는 [표] 머리줄보다 위에 둔다.
 name = "my-project"
 layout = "mono"
 strength = "full"
+nonfunctional = []          # 비기능 체크리스트 (예: "응답 2초 이내", "개인정보 로그 금지")
 
 [ids]
-ticket   = '[A-Z][A-Z0-9]+-\d+'
 plan     = '(?:FRD|POL|MSG|EVT)-[A-Z0-9]+-\d{3,4}'
 scenario = 'SCN-[A-Z0-9]+-\d{3,4}'
 
@@ -14,9 +15,12 @@ openspec_dir = "openspec"
 lock_file = ""
 
 [plan]
-root = "docs/plan"          # TODO: 기획 정본 위치
+root = "docs/plan"          # TODO: 기획 문서 위치 (없으면 이 표를 지운다)
 globs = ["**/*.md"]
-priority = ["CHG", "FRD", "POL", "MSG"]
+
+# [tracker]                 # 선택. 이슈 트래커를 쓰면 켠다 (references/integrations.md)
+# kind = "jira"             # jira | github | gitlab | 직접 만든 이름
+# adapter = ".specloop/adapters/jira.md"   # 직접 만든 어댑터면 그 파일
 
 [[surfaces]]
 name = "server"
@@ -45,6 +49,16 @@ fast = []
 asm_cap = 3
 asm_expiry_days = 5
 hotfix_days = 3
-base = "origin/develop"
+base = "origin/main"        # check 기본 비교 대상 (develop 을 쓰면 바꾼다)
 
-nonfunctional = []
+# ---- 꽂아 쓰기 (선택) — references/profile.md 「꽂아 쓰기」
+# [stages.build]
+# use = "my:apply"                      # 단계를 내 스킬로 교체 (끝 조건 검사는 그대로)
+#
+# [[hooks]]
+# on = "after:build"                    # before:<단계> | after:<단계>
+# run = "glab ci run -b {branch}"       # run · do · skill 중 하나
+# ask = true                            # 밖으로 나가는 것은 승인 후
+# must_pass = false
+#
+# 팩: 스킬 폴더 packs/<이름>/PACK.md 의 프로필 조각을 붙여 넣는다 (aiqe · qa-xlsx)

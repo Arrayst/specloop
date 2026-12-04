@@ -1,7 +1,15 @@
 # 단계별 할 일
 
 모든 단계 시작 전: 프로필 확인(`doctor`), core.md 규칙 숙지, 저장소 AGENTS.md·CLAUDE.md 읽기.
-지라 상태 변경·댓글, 커밋, 푸시, MR은 **미리보기 → 사용자 승인** 후에만.
+트래커 쓰기, 커밋, 푸시, PR은 **미리보기 → 사용자 승인** 후에만.
+
+**모든 단계(1~5)의 시작과 끝**
+1. 시작: `hook <id> <단계>` → 실행 주체(`builtin`이면 아래 절차, 아니면 프로필이 가리킨 스킬·문서)와 훅 목록을 본다. `before:` 훅을 먼저 한다.
+2. 끝: `after:` 훅을 한다. `run`은 `hook <id> after:<단계> --run`, `do`·`skill`은 수행 후 `--mark <이름> --result 통과|실패|건너뜀`.
+3. `stage <id> <단계>` — 스크립트가 아래 「끝 조건」과 반드시 통과할 훅을 검사한다. 거부되면 못 채운 것을 채운다. `--check`는 기록 없이 확인만.
+4. 사람이 「넘기자」고 했을 때만 `--force --why "<이유>"`. loop.md 결정 로그에 남는다.
+
+「끝 조건」의 **(검사)** 표시는 `stage`가 기계로 확인하는 것, 나머지는 에이전트가 지킨다.
 
 ---
 
@@ -11,64 +19,92 @@
 2. 모노/멀티 판단. 형제 폴더에 다른 코드 저장소가 있고 스펙이 한 곳에 없으면 멀티.
 3. `templates/profile.<layout>.toml`을 복사해 `.specloop/profile.toml`로. 실제 경로·명령으로 채운다. 모르는 칸은 비우고 TODO 주석.
 4. `[grades]`는 실제 파일로 확인한 glob만. 마이그레이션·보안·외부 연동 폴더를 찾아 `forbidden`에.
-5. `openspec/`이 없으면 `openspec init`을 제안(실행은 승인 후).
-6. `python -X utf8 "$SL" doctor` 통과 확인 → 사용자에게 프로필 전문을 보여 준다.
-7. 멀티레포면 스펙 집 저장소와 각 코드 저장소에 프로필이 따로 있어야 한다고 알린다.
+5. 이슈 트래커를 쓴다고 하면 `[tracker]`를 켠다([integrations.md](integrations.md)). 안 쓰면 그대로 둔다.
+6. `openspec/`이 없으면 `openspec init`을 제안(실행은 승인 후).
+7. `doctor` 통과 확인 → 사용자에게 프로필 전문을 보여 준다.
+8. 멀티레포면 스펙 집 저장소와 각 코드 저장소에 프로필이 따로 있어야 한다고 알린다.
 
-## 1. start — 기획·스펙
+**끝 조건:** `doctor` 종료 코드 0, 사용자가 프로필 승인.
 
-1. `new <KEY> --title "<티켓 제목>"`으로 CHG 폴더 생성. 브랜치가 없으면 브랜치 이름을 제안(`feat/<KEY>-요약` 등 프로젝트 규칙).
-2. 지라 티켓 읽기(본문·댓글·첨부·연결 티켓). 기획 정본에서 관련 FRD·POL·MSG·CHG를 찾는다. 찾은 문서 ID를 CHG.md 「근거」에.
-3. OpenSpec 변경 만들기: `openspec/changes/<key-소문자-요약>/` 에 `proposal.md`, `tasks.md`, `specs/<영역>/spec.md` (ADDED/MODIFIED/REMOVED).
-   - Requirement마다 `근거: <기획 ID>` 줄.
-   - Scenario 머리줄에 ID: `#### Scenario: SCN-<영역>-<번호> <이름>`. 번호는 기존 최대값 다음(`trace`로 확인).
-   - CHG.md 「Scenario」 표에 ID · 표면 · 자동/수동을 적는다.
-4. 스펙으로 옮기지 못한 문장 = 결정 필요. CHG.md 「결정 필요」 표에 적고, 각 항목이 건드릴 파일로 `grade` 실행.
-5. **`forbidden` 등급 결정이 하나라도 있으면** 여기서 멈추고 사용자에게 A/B로 묻는다. 답을 받기 전엔 2단계로 가지 않는다.
-6. `openspec validate <change> --strict` 통과.
-7. 보고: Requirement·Scenario 수, 결정 필요(등급별), 다음 명령.
+## 1. start — change에 바퀴 붙이기
 
-## 2. build — 코딩
+1. **change가 없으면 OpenSpec propose 흐름으로 만든다** (`/openspec-propose` 등 저장소에 깔린 OpenSpec 명령, 없으면 `openspec/changes/<id>/`에 `proposal.md`·`tasks.md`·`specs/<영역>/spec.md`). 요청의 출처:
+   - 대화·문서로 받은 요청 → 그대로
+   - 트래커 키(`PROJ-123`, `#42`)면 → [integrations.md](integrations.md)의 어댑터대로 읽어 온다
+2. `new <id> --title "<제목>" [--ref <트래커 키·링크>]`로 바퀴 기록을 붙인다. 브랜치가 없으면 id를 넣은 브랜치 이름을 제안(`feat/<id>` 등 프로젝트 규칙).
+3. 기획에서 관련 FRD·POL·MSG를 찾아 loop.md 「근거」에. Requirement마다 `근거: <기획 ID>` 줄.
+4. Scenario 머리줄에 ID: `#### Scenario: SCN-<영역>-<번호> <이름>`. 번호는 `trace` 출력의 「영역별 마지막 Scenario 번호」 다음.
+5. **새 capability를 만드는 델타면 `## Purpose`를 델타 맨 위에 쓴다**(50자 이상). 없으면 archive 뒤 기준본이 placeholder Purpose가 되어 `validate --strict`가 실패한다.
+6. loop.md 「Scenario」 표에 ID · 표면 · 자동/수동.
+7. 스펙으로 옮기지 못한 문장 = 결정 필요. loop.md 「결정 필요」 표에 적고, 각 항목이 건드릴 파일로 `grade` 실행.
+8. **`forbidden` 등급 결정이 하나라도 있으면** 여기서 멈추고 A/B로 묻는다. 답을 받기 전엔 2단계로 가지 않는다.
+9. `openspec validate <id> --strict` 통과.
 
-1. `tasks.md` 순서대로 구현. 표면별로 프로필 `build`·`test` 명령 사용.
-2. 테스트 이름이나 주석에 Scenario ID. 예: JUnit `@DisplayName("SCN-AUTH-0003 로그인 5회 실패 시 잠금")`, vitest `it('SCN-AUTH-0003 로그인 5회 실패 시 잠금', …)`.
-3. 정해지지 않은 것은 가정: 코드 `TODO(ASM-<KEY>-n): … | 되돌리기: …` + CHG.md 가정 표 한 행.
-4. 내부 구현 선택(agent 등급)은 CHG.md 「결정 로그」에 한 줄.
-5. 수시로 `asm --key <KEY>`. 상한 초과·금지 경로 가정이면 즉시 멈추고 review로 넘어간다.
-6. 끝나면 `check --stage build --key <KEY>`(결과 파일이 있으면 `--results`).
+**끝 조건:** (검사) `openspec validate <id> --strict` 통과 · 모든 Scenario에 ID · 「결정 필요」에 등급 forbidden이면서 상태 대기인 행 0. → `stage <id> 1-start`
 
-## 3. review — 사람 결정
+## 2. build — 구현 + TC 구축
 
-1. 질문 전에 기획 정본을 한 번 더 찾는다. 답이 있으면 질문 대신 인용으로 닫는다.
-2. `REVIEW.md` 채우기 (템플릿 그대로):
-   - 질문마다: 무엇을 정하나 · A / B (· C) · 추천과 근거 · 지금 가정 · 영향 Scenario · 등급
-   - `fast` 등급 변경 목록(사후 확인용)
-   - 가정 표 요약
-3. 사용자에게 REVIEW.md 경로와 질문 수를 알리고 **멈춘다.** 제시 시각을 CHG.md 측정 표에.
-4. 답이 오면 REVIEW.md 「답」 칸과 CHG.md 가정 표 상태(승인/기각)를 갱신하고 받은 시각을 적는다.
+1. `tasks.md` 순서대로 구현. 표면별로 프로필 `build`·`test` 명령 사용. 끝낸 task는 `- [x]`로.
+2. **TC 구축:** `tc --change <id>`로 테스트 없는 Scenario와 그 WHEN/THEN을 본다. Scenario마다 테스트를 쓰고 이름이나 주석에 ID를 적는다.
+   - JUnit `@DisplayName("SCN-AUTH-0003 로그인 5회 실패 시 잠금")`, vitest `it('SCN-AUTH-0003 로그인 5회 실패 시 잠금', …)`, pytest `def test_scn_auth_0003…` + docstring에 ID
+3. 정해지지 않은 것은 가정: 코드 `TODO(ASM-<id>-n): … | 되돌리기: …` + loop.md 가정 표 한 행.
+4. 내부 구현 선택(agent 등급)은 loop.md 「결정 로그」에 한 줄.
+5. 수시로 `asm --change <id>`. 상한 초과·금지 경로 가정이면 즉시 멈추고 review로 넘어간다.
+6. 테스트를 돌리고 `tc --change <id> --write` → `check --stage build --change <id>`.
 
-## 4. align — 맞춤
+**끝 조건:** (검사) 자동 TC가 전부 통과(테스트 없음·실패·미실행·결과 없음 0, 수동은 대기 가능) · `asm` 위반 0. `check --stage build` 통과. → `stage <id> 2-build`
 
-1. 답대로 스펙·코드 수정. 기각된 가정은 「되돌리는 법」대로 되돌린다.
-2. 승인된 가정의 `TODO(ASM-…)` 줄 삭제.
-3. 같은 브랜치에서 아카이브: `openspec archive <change> --yes` → `openspec/specs/` 반영 확인.
-4. 테스트 실행 후 `check --key <KEY> --results <결과 glob>` (merge 단계 기준).
-5. 실패하면 고치고 다시. 같은 관문이 3번 연속 실패하면 원인과 함께 보고하고 멈춘다.
-6. 쓸데없는 실패(검사가 틀린 경우)는 CHG.md 측정 표에 적는다. 검사 스크립트는 고치지 않는다.
+## 3. review — 보고하고 사람 답 받기
+
+1. 질문 전에 기획을 한 번 더 찾는다. 답이 있으면 질문 대신 인용으로 닫는다.
+2. `review.md` 채우기 (템플릿 그대로):
+   - 「보고」: 무엇을 만들었나(사용자 눈에 보이는 말로), TC 숫자(`tc` 출력에서), 사람이 직접 확인해 볼 곳
+   - 「질문」: 무엇을 정하나 · A / B (· C) · 추천과 근거 · 지금 가정 · 영향 Scenario · 등급
+   - 「빠른 길 변경」, 「가정 요약」
+3. 사용자에게 review.md 경로와 질문 수를 알리고 **멈춘다.** 제시 시각을 loop.md 측정 표에.
+4. 트래커 어댑터가 있으면 review.md 링크를 이슈에 남길지 묻는다(승인 후).
+
+**끝 조건:** (검사) review.md 「무엇을 만들었나」가 채워짐 · 질문이 템플릿 그대로가 아님(질문이 없으면 Q 절을 지운다). review.md를 사람에게 제시. → `stage <id> 3-review`. 사람이 답·의견을 쓰고 알려 주면 align.
+
+## 4. align — 답을 코드·스펙·기획·테스트로
+
+1. review.md의 **답과 의견을 전부** 목록으로 뽑는다. 하나도 빠뜨리지 않는다.
+2. 각각을 어디에 반영할지 정한다:
+   - 코드만 → 고친다. 기각된 가정은 「되돌리는 법」대로 되돌린다
+   - 동작이 바뀜 → **스펙 델타를 먼저 고치고**, 테스트, 코드 순서로
+   - 기획이 바뀌어야 함 → review.md 「스펙·기획 반영 제안」에 올리고 **승인받은 것만** 반영(기획 저장소가 따로면 그쪽 PR로)
+3. 승인된 가정의 `TODO(ASM-…)` 줄 삭제, 가정 표 상태 갱신.
+4. loop.md 「반영 기록」에 한 행씩: 받은 것 → 고친 곳.
+5. Scenario가 바뀌었으면 테스트도 바꾸고 테스트 실행 → `tc --change <id> --write`.
+6. 같은 브랜치에서 `openspec archive <id> --yes` → `openspec/specs/` 반영 확인. loop.md·review.md·tc.md도 같이 옮겨진다.
+7. `check --change <id> --results <결과 glob>` (merge 기준). 실패하면 고치고 다시. 같은 관문이 3번 연속 실패하면 원인과 함께 보고하고 멈춘다.
+8. 쓸데없는 실패(검사가 틀린 경우)는 loop.md 측정 표에 적는다. 검사 스크립트는 고치지 않는다.
+
+**끝 조건:** (검사) 모든 질문에 답 · 「반영 기록」 행 수 ≥ 답·의견 수 · 「스펙·기획 반영 제안」 승인 칸이 다 참 · archive 됨 · 자동 TC 통과. `check` 통과. → `stage <id> 4-align`
 
 ## 5. close — 닫기
 
-1. MR 본문을 `templates/MR.md`로 작성: CHG, 근거 ID, Scenario 표, 관문 세 칸, 가정 0건 확인, 수동 확인 목록.
-2. 기획 저장소에 `<!-- SPEC:AUTO … -->` 절이 있으면 `render-plan`으로 미리보기 → 승인 후 `--write`, 기획 저장소 쪽 변경은 별도 MR.
-3. 멀티레포: CHG에 묶인 표면별 MR 목록과 연계 시험 항목을 CHG.md 「닫기」에. 모두 머지·통과해야 닫힘.
-4. 배포했으면 환경·리비전·시각을 CHG.md 「배포 기록」에.
-5. 측정 표 마무리, 지라 상태 변경은 미리보기 → 승인.
-6. 커밋·푸시·MR 생성은 사용자 승인 후. 머지는 사람.
+1. PR 본문을 `templates/PR.md`로 작성: 참조, 근거 ID, TC 요약, 관문 세 칸, 검토에서 바뀐 것, 수동 확인 목록.
+2. 기획에 `<!-- SPEC:AUTO … -->` 절이 있으면 `render-plan`으로 미리보기 → 승인 후 `--write`.
+3. 멀티레포: 바퀴에 묶인 표면별 PR 목록과 연계 시험 항목을 loop.md 「닫기」에. 모두 머지·통과해야 닫힘.
+4. 배포했으면 환경·리비전·시각을 loop.md 「배포 기록」에.
+5. 측정 표 마무리. 트래커 어댑터가 있으면 이슈 상태 변경·댓글은 미리보기 → 승인.
+6. 커밋·푸시·PR 생성은 사용자 승인 후. 머지는 사람.
+
+**끝 조건:** (검사) PR 링크·번호가 loop.md 「브랜치·PR」이나 「닫기」에. → `stage <id> 5-close`
 
 ## go — 1→3 연속
 
-start → build → review를 이어서 한다. 1단계 5번(가정 금지 결정)에서만 중간에 멈춘다.
+start → build → review를 이어서 한다. 1단계 8번(가정 금지 결정), 승인 필요 훅, review에서만 멈춘다.
+
+## resume — 이어받기
+
+1. `status`로 진행 중 바퀴를 본다. id가 없으면 하나뿐일 때 그것, 여럿이면 묻는다.
+2. 그 바퀴의 loop.md를 다 읽는다: 단계, 다음, 결정 필요, 가정, 반영 기록.
+3. 「단계」는 **마지막으로 끝낸 단계**다. 그다음 단계의 절차를 처음부터 따른다. 「다음」에 메모가 있으면 그걸 먼저.
+4. review.md에 답이 이미 있으면 align부터.
+5. loop.md 「훅 기록」으로 이미 돈 훅을 확인한다. 통과한 `run` 훅은 `--run`이 다시 돌리지 않는다(`--again`으로만).
 
 ## hotfix
 
-`hotfix <KEY>` 실행 → CHG.md에 핫픽스 표시와 기한. 기한 안에 start부터 정상 절차로 스펙·아카이브를 맞춘다.
+`hotfix <id>` 실행 → loop.md에 핫픽스 표시와 기한. 기한 안에 start부터 정상 절차로 스펙·archive를 맞춘다.

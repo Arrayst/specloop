@@ -61,4 +61,4 @@ base = "origin/main"        # check 기본 비교 대상 (develop 을 쓰면 바
 # ask = true                            # 밖으로 나가는 것은 승인 후
 # must_pass = false
 #
-# 팩: 스킬 폴더 packs/<이름>/PACK.md 의 프로필 조각을 붙여 넣는다 (aiqe · qa-xlsx)
+# 팩: 스킬 폴더 packs/<이름>/PACK.md 의 프로필 조각을 붙여 넣는다 (qa-xlsx)

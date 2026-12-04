@@ -12,7 +12,8 @@
 | `proposal.md` · `tasks.md` · `design.md` · `specs/` | OpenSpec (propose) | change 본문 |
 | `loop.md` | 에이전트 | 단계·다음, 근거, Scenario, 결정 필요, 가정, 반영 기록, 수동 확인, 훅 기록, 측정 |
 | `review.md` | 에이전트가 보고, **사람이 답** | 보고, 질문, 자유 의견, 스펙·기획 반영 제안 |
-| `tc.md` | `specloop tc --write` (생성물) | Scenario ↔ 테스트 ↔ 실행 결과 표 |
+| `tc/<Scenario ID>.feature` | 에이전트 (스펙에서) | TC 문서: Scenario를 준비·조작·확인 단계로 구체화한 시나리오 |
+| `tc.md` | `specloop tc --write` (생성물) | Scenario ↔ TC 문서 ↔ 테스트 ↔ 실행 결과 표 |
 
 - 이슈 트래커(지라·GitHub·GitLab…)의 키·링크는 `loop.md`의 `참조:`에 적을 뿐, 규칙은 트래커를 모른다. 붙이는 법은 [integrations.md](integrations.md).
 
@@ -23,7 +24,7 @@
 | 목적·사용자·화면 흐름·정책 근거 | 기획 (사람) | 스펙은 기획 ID만 적는다 |
 | 문구(MSG)·정책 값 | 기획 / 표 데이터 | 스펙·코드는 ID로 참조 |
 | 동작 (Requirement·Scenario) | **스펙** (사람 승인 순간부터) | 기획의 「현재 동작」 절은 `render-plan`으로 생성. 손으로 안 고친다 |
-| 시험 (TC) | **Scenario ID를 적은 테스트** | `tc.md`는 생성물 |
+| 시험 (TC) | **스펙 Scenario**에서 나온 TC 문서와 Scenario ID를 적은 테스트 | TC 문서는 스펙을 넘지 못한다. `tc.md`는 생성물 |
 | API 계약 | 코드에서 생성한 OpenAPI | 웹 타입·클라이언트·목업은 생성물 |
 | 화면 디자인 | 디자인 파일 + 버전 | Scenario에 화면 상태 ID |
 
@@ -74,18 +75,47 @@ loop.md 가정 표에 같은 ID로 한 행: `ID | 무엇을 가정 | 되돌리�
 
 - **구축:** build 단계에서 change 델타의 Scenario(ADDED·MODIFIED)마다 테스트를 하나 이상 쓴다. 테스트 이름이나 주석에 Scenario ID를 적는다. WHEN/THEN이 테스트의 재료다(`tc`가 테스트 없는 Scenario의 WHEN/THEN을 보여 준다).
 - **관리:** `tc --write`가 `tc.md`를 다시 만든다. 손으로 고치지 않는다. Scenario가 바뀌면(align) 테스트도 같이 고치고 `tc.md`를 다시 만든다.
-- **E2E·외부 실행기:** 테스트 파일에 ID가 없어도 JUnit 결과의 testcase 이름에 Scenario ID가 있으면 그 Scenario의 TC로 본다. 팩(aiqe 등)은 결과를 `.specloop/results/`에 두고, `<property name="evidence">`의 증거 경로가 `tc.md` 「증거」 칸에 들어간다.
-- **수동 TC:** 기계가 못 보는 것만(실서버, 휴대폰 문자, 소리, 현장 장비). loop.md 「Scenario」 표에 `수동`으로 표시하고 「수동 확인」 표 결과에 `P`(통과) · `F`(실패, 관문 실패) · `B`(막힘, 대기) · `N/A`(제외)를 남긴다. QA 시트를 쓰면 qa-xlsx 팩이 이 표를 채운다.
-- REMOVED된 Scenario는 TC가 필요 없다. 그 ID를 적은 테스트는 지우거나 고친다(`trace`가 「스펙에 없는 Scenario ID를 적은 테스트」로 보여 준다).
+- **E2E·외부 실행기:** 테스트 파일에 ID가 없어도 JUnit 결과의 testcase 이름에 Scenario ID가 있으면 그 Scenario의 TC로 본다. 실행기는 결과를 `.specloop/results/`에 두고, `<property name="evidence">`의 증거 경로가 `tc.md` 「증거」 칸에 들어간다.
+- **수동 TC:** 기계가 못 보는 것만(실서버, 휴대폰 문자, 소리, 현장 장비). loop.md 「Scenario」 표에 `수동`으로 표시하고 「수동 확인」 표 결과에 `P`·`○`(통과) · `F`·`×`(실패, 관문 실패) · `B`(막힘, 대기) · `N/A`·`범위 밖`(제외)를 남긴다. 캡처 경로는 `증거` 칸에. 자동 Scenario인데 테스트 없이 사람이 본 결과는 따로 세지만 테스트를 대신하지 않는다(그러려면 `수동`으로 정한다). QA 시트를 쓰면 qa-xlsx 팩이 이 표를 채운다.
+- REMOVED된 Scenario는 TC가 필요 없다. TC 문서도 지운다(남으면 「스펙에 없는 Scenario의 TC 문서」로 관문 실패). 그 ID를 적은 테스트는 지우거나 고친다(`trace`가 「스펙에 없는 Scenario ID를 적은 테스트」로 보여 준다).
 - 비기능(성능·보안·접근성·로그)은 Scenario로 떨어지지 않으므로 프로필 `nonfunctional` 체크리스트로.
+
+### TC 문서 (`tc/<Scenario ID>.feature`)
+
+스펙 Scenario의 WHEN/THEN은 짧다. 사람이 그대로 따라 하거나 E2E로 옮길 수 있게 **준비·조작·확인 단계로 구체화한 것**이 TC 문서다. 스펙이 정본이고 TC 문서는 스펙에서 나온다.
+
+- **대상:** loop.md 「Scenario」 표에서 `화면`이 `예`(화면 동작이 있다)이거나 `수동`인 Scenario. 화면에 드러나지 않는 규칙(계산·권한 판단)은 테스트만으로 충분하다.
+- **만들기:** `tc --change <id> --scaffold` → 스펙 문장이 주석으로 든 뼈대. 괄호 빈칸을 채운다.
+- **형식:** 파일 하나에 Scenario 하나. Gherkin `Given`(준비) · `When`(조작) · `Then`(확인) · `And`. 다른 키워드(Background·Outline·Examples)는 쓰지 않는다.
+  - 준비: 필요한 상태와 데이터를 구체적으로(계정·값은 따옴표). 「있다고 치는」 상태가 아니라 만들고 확인할 수 있는 상태로.
+  - 조작: 사용자가 화면에서 하는 일을 화면 말로(누른다·입력한다). 내부 호출을 쓰지 않는다.
+  - 확인: 눈에 보이는 결과(문구·값·화면). **바로 위 줄에 근거:** `# 근거: THEN 1`(스펙의 몇 번째 THEN인가) · `# 근거: 화면`(다음 단계로 가려고 보는 보조 확인). 스펙의 THEN은 하나도 빠짐없이 어떤 확인이 근거로 삼아야 한다.
+- **스펙을 넘지 않는다:** 스펙에 없는 기대값이 필요하면 `# 근거: 정책 필요`로 적고(관문 실패) review.md 질문으로 올린다. 답을 받으면 **스펙을 먼저** 고치고 TC 문서를 맞춘다.
+- **실행할 수 없으면:** `@막힘` 태그 + `# 막힘: <이유>`(데이터·환경·화면이 아직 없음). build·align은 기다릴 수 있지만 merge 관문에서 실패다. review.md 「보고」에 적는다.
+- **지문:** 태그 `@spec-<8자리>`는 원본 Scenario의 지문이다. 스펙 Scenario가 바뀌면 TC 문서가 `낡음`이 되어 관문에서 걸린다. 단계를 다시 맞춘 뒤 `tc --change <id> --stamp <ID>`. 형식 오류가 있으면 찍히지 않는다. 지문을 손으로 고치지 않는다.
+- **테스트와의 관계:** 자동 Scenario의 E2E 테스트는 TC 문서 단계를 따라 쓰고 이름에 Scenario ID를 적는다. 수동 Scenario는 TC 문서가 사람이 따라 할 절차다(qa-xlsx가 시트의 사전 조건·절차·기대 결과로 쓴다).
+
+```gherkin
+@SCN-AUTH-0003 @spec-1a2b3c4d
+Feature: add-login-lock
+
+  Scenario: SCN-AUTH-0003 로그인 5회 실패 시 잠금
+    Given 잠기지 않은 계정 "lock01"이 있다
+    And 관리자 로그인 화면이 열려 있다
+    When "lock01"에 틀린 비밀번호를 5번 입력한다
+    # 근거: THEN 1
+    Then "계정이 잠겼습니다" 안내가 보인다
+    # 근거: 화면
+    And 로그인 버튼이 비활성이다
+```
 
 ## 6. CI 관문 — 처음엔 셋
 
 | 관문 | 실패 조건 |
 |---|---|
-| G1 아카이브 누락 | 진행 중 change(`openspec/changes/<id>/`)가 브랜치에 남아 있다. 스펙 변경분이 있는데 기준본(`openspec/specs/`) 반영이 없다. `openspec validate --all --strict` 실패 |
+| G1 아카이브 누락 | 진행 중 change(`openspec/changes/<id>/`)가 브랜치에 남아 있다. 스펙 변경분이 있는데 기준본(`openspec/specs/`) 반영이 없다. `openspec validate --strict`의 **새** 문제(이번 diff가 건드린 change·spec만, 기준에도 있던 문제는 빼고. 프로필 `validate = "all"`이면 전체) |
 | G2 스펙 없는 동작 변경 | 프로필의 동작 파일(`behavior`)이 바뀌었는데 스펙·테스트·스펙 lock 변경이 0 |
-| G3 시나리오 실행 | 바퀴의 Scenario에 테스트가 없음 / 결과 파일에서 실패·skip·미실행 / 수동 확인 F / merge 단계에 미승인 가정 |
+| G3 시나리오 실행 | 바퀴의 Scenario에 테스트가 없음 / 결과 파일에서 실패·skip·미실행 / 수동 확인 F / TC 문서 없음·형식 오류·낡음·스펙에 없음 / merge 단계에 미승인 가정·TC 문서 막힘 |
 
 `--stage build`는 G1·미승인 가정·수동 대기·막힘을 경고로만, `--stage merge`(기본)는 실패로 친다.
 OpenSpec CLI가 없으면 판정 불가(종료 코드 2). 검사 스크립트와 프로필의 `[gates]`는 구현 에이전트가 같은 PR에서 고치지 않는다(CODEOWNERS 권장).

@@ -15,12 +15,17 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import difflib
+import glob as globmod
+import hashlib
 import json
 import os
+import random
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
+import tempfile
 import tomllib
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -61,6 +66,10 @@ HOOK_LOG = "훅 기록"
 SAFE_VAL = re.compile(r"^[A-Za-z0-9._/\\#:@+=~-]*$")   # 셸 명령에 그대로 넣어도 되는 값
 RESULTS_DIR = ".specloop/results/**/*.xml"             # 팩이 JUnit 결과를 두는 곳 (늘 결과로 읽는다)
 DONE = ("통과", "건너뜀")
+TC_DIR = "tc"                                           # TC 문서: openspec/changes/<id>/tc/<Scenario ID>.feature
+STEP_RE = re.compile(r"^(Given|When|Then|And|But|\*)\s+(.+)$")
+STEP_KIND = {"Given": "준비", "When": "조작", "Then": "확인"}
+YES = ("예", "O", "○", "Y", "YES", "✓", "V")
 
 
 class UsageError(Exception):
@@ -162,6 +171,59 @@ def parse_date(s: str) -> dt.date | None:
 
 # ---------------------------------------------------------------- 프로필
 
+PROFILE_KEYS = {   # doctor 가 모르는 키·잘못 들어간 키를 알린다 (tracker 는 어댑터마다 키가 달라 보지 않는다)
+    "": {"name", "layout", "strength", "nonfunctional", "ids", "spec", "plan", "tracker", "surfaces", "grades",
+         "gates", "stages", "hooks"},
+    "ids": {"plan", "scenario", "scenario_required"},
+    "spec": {"home", "openspec_dir", "lock_file"},
+    "plan": {"root", "ref", "globs", "scenario_source", "scenario_keywords", "merged_pattern", "step_keywords"},
+    "grades": {"forbidden", "human", "fast"},
+    "gates": {"asm_cap", "asm_expiry_days", "hotfix_days", "base", "validate", "validate_ratchet", "archive", "archive_days"},
+    "surfaces": {"name", "root", "behavior", "tests", "build", "test", "results", "scenario_hint"},
+    "hooks": {"name", "on", "run", "do", "skill", "ask", "must_pass", "pack"},
+}
+TOP_SCALARS = {"name", "layout", "strength", "nonfunctional"}
+SCN_SOURCES = ("spec", "plan", "both")
+
+
+def merge_profile(base: dict, over: dict) -> dict:
+    """profile.local.toml 을 덮는다. 표는 키별로, [[surfaces]] 는 name 이 같은 것끼리, 나머지 배열은 통째로."""
+    out = dict(base)
+    for k, v in over.items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = merge_profile(out[k], v)
+        elif k == "surfaces" and isinstance(v, list) and isinstance(out.get(k), list):
+            surf = [dict(s) for s in out[k]]
+            for s in v:
+                hit = next((x for x in surf if x.get("name") == s.get("name")), None)
+                if hit is None:
+                    surf.append(dict(s))
+                else:
+                    hit.update(s)
+            out[k] = surf
+        else:
+            out[k] = v
+    return out
+
+
+def profile_warnings(raw: dict) -> list[str]:
+    out = [f"알 수 없는 최상위 키 {k}" for k in raw if k not in PROFILE_KEYS[""]]
+    for t, v in raw.items():
+        items = [(f"[{t}]", v)] if isinstance(v, dict) else \
+            [(f"[[{t}]] {i + 1}번째", x) for i, x in enumerate(v) if isinstance(x, dict)] if isinstance(v, list) else []
+        if t == "stages" and isinstance(v, dict):
+            items = [(f"[stages.{k}]", x) for k, x in v.items() if isinstance(x, dict)]
+        for where, tbl in items:
+            for k in tbl:
+                if t in PROFILE_KEYS and k in PROFILE_KEYS[t]:
+                    continue
+                if k in TOP_SCALARS:
+                    out.append(f"{where} 안에 최상위 키 {k} 가 들어가 읽히지 않는다 — 첫 [표] 위로 옮긴다")
+                elif t in PROFILE_KEYS:
+                    out.append(f"{where} 의 알 수 없는 키 {k}")
+    return out
+
+
 class Profile:
     def __init__(self, root: Path):
         self.root = root
@@ -170,6 +232,20 @@ class Profile:
             raise UsageError(f"프로필이 없다: {path}\n→ /specloop init 으로 먼저 만든다.")
         with open(path, "rb") as f:
             self.raw = tomllib.load(f)
+        self.overrides: list[str] = []
+        self.only_results = False        # --only-results: --results 가 프로필 results 를 대신한다
+        local = root / ".specloop" / "profile.local.toml"     # PC마다 다른 경로 (커밋하지 않는다)
+        if local.exists():
+            try:
+                with open(local, "rb") as f:
+                    self.raw = merge_profile(self.raw, tomllib.load(f))
+            except tomllib.TOMLDecodeError as e:
+                raise UsageError(f"profile.local.toml 형식 오류: {e}")
+            self.overrides.append(".specloop/profile.local.toml")
+        if os.environ.get("SPECLOOP_PLAN_ROOT"):
+            self.raw = merge_profile(self.raw, {"plan": {"root": os.environ["SPECLOOP_PLAN_ROOT"]}})
+            self.overrides.append("SPECLOOP_PLAN_ROOT")
+        self.warnings = profile_warnings(self.raw)
         r = self.raw
         self.name = r.get("name", root.name)
         self.layout = r.get("layout", "mono")
@@ -182,6 +258,7 @@ class Profile:
             self.re_scn = re.compile(ids["scenario"])
         except re.error as e:
             raise UsageError(f"[ids] 정규식 오류: {e}")
+        self.scn_required = bool(r.get("ids", {}).get("scenario_required", True))
         spec = r.get("spec", {})
         self.spec_home = (root / spec.get("home", ".")).resolve()
         self.is_spec_home = self.spec_home == root.resolve()
@@ -192,6 +269,17 @@ class Profile:
         plan = r.get("plan", {})
         self.plan_root = (root / plan["root"]).resolve() if plan.get("root") else None
         self.plan_globs = plan.get("globs", ["**/*.md"])
+        self.plan_ref = plan.get("ref", "")      # 있으면 작업 트리 대신 그 git ref 의 기획을 읽는다
+        self.scn_source = plan.get("scenario_source", "spec")
+        if self.scn_source not in SCN_SOURCES:
+            raise UsageError(f"[plan] scenario_source 는 {' | '.join(SCN_SOURCES)}")
+        if self.scn_source != "spec" and not self.plan_root:
+            raise UsageError("[plan] scenario_source 가 plan·both 이면 [plan] root 가 필요하다")
+        set_step_keywords(plan.get("step_keywords") or {})   # 다른 언어 Gherkin 단계 말 (그러면·그리고 …)
+        mp = plan.get("merged_pattern", "")      # 본문이 「S16 으로 합쳤다」뿐인 Scenario = 빈칸 아님
+        self.re_merged = re.compile(mp) if mp else None
+        kws = plan.get("scenario_keywords", ["Scenario"])
+        self.re_plan_scn = re.compile(r"^\s*(?:#+\s*)?(?:" + "|".join(re.escape(k) for k in kws) + r")\s*:\s*(.+?)\s*$")
         self.tracker = r.get("tracker", {})
         self.surfaces = r.get("surfaces", [])
         g = r.get("grades", {})
@@ -202,6 +290,14 @@ class Profile:
         self.asm_expiry = int(gates.get("asm_expiry_days", 5))
         self.hotfix_days = int(gates.get("hotfix_days", 3))
         self.base = gates.get("base", "origin/main")
+        self.archive = gates.get("archive", "same_pr")
+        if self.archive not in ("same_pr", "after_merge"):
+            raise UsageError("[gates] archive 는 same_pr(코드와 같은 PR 에서) | after_merge(머지·QA 뒤 따로)")
+        self.archive_days = int(gates.get("archive_days", 14))
+        self.validate = gates.get("validate", "touched")
+        self.validate_ratchet = bool(gates.get("validate_ratchet", True))
+        if self.validate not in ("touched", "all"):
+            raise UsageError("[gates] validate 는 touched(이번 diff 가 건드린 change·spec) | all")
         self.stages = r.get("stages", {})
         for k, v in self.stages.items():
             if k not in STAGES or not isinstance(v, dict) or not isinstance(v.get("use", ""), str):
@@ -497,6 +593,113 @@ def parse_spec(prof: Profile, path: Path) -> list[dict]:
     return reqs
 
 
+# ---------------------------------------------------------------- 기획 문서의 Scenario ([plan] scenario_source = plan | both)
+
+def plan_files(prof: Profile) -> list[Path]:
+    root = prof.plan_root
+    if not root or not root.is_dir():
+        return []
+    out = []
+    skip = {".git", "node_modules"}
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in skip]
+        for fn in filenames:
+            p = Path(dirpath, fn)
+            if match_any(p.relative_to(root).as_posix(), prof.plan_globs):
+                out.append(p)
+    return sorted(out)
+
+
+def plan_texts(prof: Profile) -> list[tuple[Path, str]]:
+    """기획 문서 (경로, 내용). [plan] ref 가 있으면 체크아웃 상태와 상관없이 그 ref 에서 읽는다 (git cat-file 한 번)."""
+    if not prof.plan_ref:
+        return [(f, read_text(f) or "") for f in plan_files(prof)]
+    root = prof.plan_root
+    if not root or not root.is_dir():
+        return []
+    ls = run(["git", "-c", "core.quotepath=false", "ls-tree", "-r", "-z", "--name-only", prof.plan_ref], root, check=False)
+    if ls.returncode != 0:
+        raise UsageError(f"[plan] ref '{prof.plan_ref}' 를 기획 저장소에서 못 찾았다 (git fetch?): {ls.stderr.strip()[-200:]}")
+    names = [n for n in ls.stdout.split("\0") if n and match_any(n, prof.plan_globs)]
+    if not names:
+        return []
+    req = "".join(f"{prof.plan_ref}:{n}\n" for n in names).encode("utf-8")
+    p = subprocess.run(["git", "cat-file", "--batch"], cwd=str(root), input=req, capture_output=True)
+    out, buf, pos = [], p.stdout, 0
+    for n in names:
+        nl = buf.index(b"\n", pos)
+        head = buf[pos:nl].split()
+        pos = nl + 1
+        if len(head) < 3 or head[1] != b"blob":
+            continue
+        size = int(head[2])
+        out.append((root / n, buf[pos:pos + size].decode("utf-8", "replace")))
+        pos += size + 1
+    return out
+
+
+def parse_plan_scenarios(prof: Profile, path: Path, text: str | None = None) -> list[dict]:
+    """Scenario 줄(`#### Scenario: …`, Gherkin `Scenario: …`, 키워드는 프로필) + 바로 위 태그 줄(`@ID`)에서 ID.
+
+    본문은 Scenario 줄 다음부터 빈 줄·제목·태그·다음 Scenario 전까지.
+    """
+    lines = ((read_text(path) or "") if text is None else text).split("\n")
+    out, tags, i = [], [], 0
+    while i < len(lines):
+        line = lines[i].rstrip("\r")
+        s = line.strip()
+        m = prof.re_plan_scn.match(line)
+        if m:
+            sid = prof.re_scn.search(" ".join(tags + [m[1]]))
+            body, j = [], i + 1
+            while j < len(lines) and not lines[j].strip() and not body:
+                j += 1
+            while j < len(lines):
+                b = lines[j].strip()
+                if not b or b.startswith(("#", "@", "```", "~~~")) or prof.re_plan_scn.match(lines[j]):
+                    break
+                body.append(b); j += 1
+            merged = ""
+            if getattr(prof, "re_merged", None) and len(body) <= 2:
+                merged = next((b for b in body if prof.re_merged.search(b)), "")
+            out.append({"id": sid.group(0) if sid else None, "title": m[1].strip(), "body": body,
+                        "file": path, "line": i + 1, "merged": merged})
+            tags, i = [], j
+            continue
+        if s.startswith("@"):
+            tags.append(s)
+        elif s:
+            tags = []
+        i += 1
+    return out
+
+
+def plan_scenarios(prof: Profile) -> dict[str, dict]:
+    """기획 문서 Scenario ID → Scenario (처음 나온 것). 한 번 읽고 기억한다."""
+    if getattr(prof, "_plan_scn", None) is None:
+        idx: dict[str, dict] = {}
+        for f, text in plan_texts(prof):
+            for s in parse_plan_scenarios(prof, f, text):
+                if s["id"]:
+                    idx.setdefault(s["id"], s)
+        prof._plan_scn = idx
+    return prof._plan_scn
+
+
+def cited_ids(prof: Profile, d: Path) -> set[str]:
+    """change 폴더의 md(제안·설계·작업·델타·loop.md)에 적힌 Scenario ID. tc.md·review.md 는 생성물·대화라 뺀다."""
+    out: set[str] = set()
+    for f in d.rglob("*.md"):
+        if f.name not in (TC, REVIEW):
+            out |= scn_ids(prof, read_text(f) or "")
+    return out
+
+
+def scn_ids(prof: Profile, text: str) -> set[str]:
+    """글 속 Scenario ID 전부 (정규식에 묶음이 있어도 전체 일치)."""
+    return {m.group(0) for m in prof.re_scn.finditer(text)}
+
+
 def all_requirements(prof: Profile) -> list[dict]:
     return [r for f in spec_files(prof) for r in parse_spec(prof, f)]
 
@@ -523,21 +726,25 @@ def rel(prof: Profile, p: Path) -> str:
 # ---------------------------------------------------------------- 가정
 
 def scan_asm(prof: Profile, cid: str | None) -> list[dict]:
+    """코드 속 TODO(ASM-…). 파일을 하나씩 열면 큰 저장소(Windows)에서 분 단위라 git grep 으로 찾는다."""
     found = []
     skip = (".specloop/", prof.openspec_rel.rstrip("/") + "/")
-    for f in all_files(prof.root):
+    p = run(["git", "grep", "-z", "-n", "-I", "--untracked", "-F", "TODO(ASM-"], prof.root, check=False)
+    if p.returncode not in (0, 1):
+        raise UsageError("git grep 실패: " + p.stderr.strip()[-300:])
+    for rec in p.stdout.split("\n"):
+        parts = rec.split("\0", 2)
+        if len(parts) != 3:
+            continue
+        f, n, line = parts
         if f.startswith(skip):
             continue
-        t = read_text(prof.root / f)
-        if not t or "TODO(ASM-" not in t:
-            continue
-        for n, line in enumerate(t.split("\n"), 1):
-            for m in ASM_RE.finditer(line):
-                k = m[1]
-                if cid and k != cid:
-                    continue
-                found.append({"id": f"ASM-{k}-{m[2]}", "change": k, "file": f, "line": n,
-                              "text": m[3].strip().lstrip(":").strip()})
+        for m in ASM_RE.finditer(line.rstrip("\r")):
+            k = m[1]
+            if cid and k != cid:
+                continue
+            found.append({"id": f"ASM-{k}-{m[2]}", "change": k, "file": f, "line": int(n),
+                          "text": m[3].strip().lstrip(":").strip()})
     return found
 
 
@@ -586,9 +793,24 @@ def asm_report(prof: Profile, cid: str | None, stage: str) -> tuple[list[str], l
 
 # ---------------------------------------------------------------- 테스트 결과 (JUnit XML)
 
+def is_abs_glob(g: str) -> bool:
+    """절대 경로 glob: 드라이브(C:/…), UNC(//host/…, \\\\host\\…), POSIX(/…). 저장소 밖 결과 폴더(WSL·CI 산출물)."""
+    return bool(re.match(r"^(?:[A-Za-z]:[\\/]|[\\/])", g))
+
+
+def rel_or_abs(root: Path, f: Path) -> str:
+    try:
+        return f.relative_to(root).as_posix()
+    except ValueError:
+        return f.as_posix()
+
+
 def load_results(root: Path, globs: list[str]) -> list[dict]:
     cases = []
-    files = [root / f for f in xml_files(root) if match_any(f, globs)]
+    rel_globs = [g for g in globs if not is_abs_glob(g)]
+    files = [root / f for f in xml_files(root) if match_any(f, rel_globs)] if rel_globs else []
+    for g in (g for g in globs if is_abs_glob(g)):
+        files += sorted(Path(p) for p in globmod.glob(g.replace("\\", "/"), recursive=True) if p.endswith(".xml"))
     for f in files:
         try:
             tree = ET.parse(f)
@@ -602,7 +824,7 @@ def load_results(root: Path, globs: list[str]) -> list[dict]:
                 st = "skip"
             ev = [p.get("value", "") for p in tc.iter("property") if p.get("name") == "evidence" and p.get("value")]
             cases.append({"name": tc.get("name", ""), "classname": tc.get("classname", ""), "status": st,
-                          "evidence": ev, "source": f.relative_to(root).as_posix()})
+                          "evidence": ev, "source": rel_or_abs(root, f)})
     return cases
 
 
@@ -620,12 +842,19 @@ def xml_files(root: Path) -> list[str]:
 
 # ---------------------------------------------------------------- TC 표 (Scenario ↔ 테스트 ↔ 결과)
 
+def all_result_globs(prof: Profile, extra: list[str] | None) -> list[str]:
+    """--results 는 프로필 results 에 더한다 (--only-results 면 대신)."""
+    extra = list(extra or [])
+    return extra if (prof.only_results and extra) else extra + prof.result_globs()
+
+
 def tc_matrix(prof: Profile, cid: str, result_globs: list[str] | None) -> tuple[list[dict], dict, list[str]]:
     """한 바퀴의 TC 표. 행마다 Scenario · 종류 · 테스트 위치 · 결과.
 
     결과: 통과 / 실패 / skip / 미실행 / 테스트 없음 / 결과 없음 / 수동 대기 / 수동 확인
     """
     problems: list[str] = []
+    no_id: list[str] = []
     d, _ = change_dir(prof, cid)
     loop = read_text(d / LOOP) if d and (d / LOOP).exists() else None
     names = prof.surface_names()
@@ -633,7 +862,7 @@ def tc_matrix(prof: Profile, cid: str, result_globs: list[str] | None) -> tuple[
     if d:
         for s in change_scenarios(prof, d):
             if not s["id"]:
-                problems.append(f"Scenario 머리줄에 ID 없음: {rel(prof, s['file'])}:{s['line']} {s['title']}")
+                no_id.append(f"{rel(prof, s['file'])}:{s['line']} {s['title']}")
                 continue
             if prof.layout == "multi" and not prof.is_spec_home:
                 continue   # 멀티레포 코드 저장소는 loop.md 표에서 이 표면 것만
@@ -650,21 +879,262 @@ def tc_matrix(prof: Profile, cid: str, result_globs: list[str] | None) -> tuple[
             row = rows.setdefault(m.group(0), {"id": m.group(0), "title": m.group(0), "body": []})
             row["surface"] = surf
             row["kind"] = "수동" if "수동" in r.get("자동/수동", "") else "자동"
+            row["need_tc"] = row["kind"] == "수동" or r.get("화면", "").strip().upper() in YES
+    merged: list[str] = []              # 합친·없앤 기획 Scenario (프로필 merged_pattern) — TC 대상 아님
+    if d and prof.scn_source != "spec":   # 기획 문서 Scenario: change 가 ID 를 적은 것을 TC 대상으로
+        plan = plan_scenarios(prof)
+        for sid in sorted(cited_ids(prof, d)):
+            if sid in plan and plan[sid].get("merged") and sid not in rows:
+                merged.append(sid)
+            elif sid in plan:
+                row = rows.setdefault(sid, {"id": sid, "title": plan[sid]["title"], "body": plan[sid]["body"],
+                                            "surface": "", "kind": "자동"})
+                if not row.get("body"):
+                    row["title"], row["body"] = f"{sid} {plan[sid]['title']}", plan[sid]["body"]
+    if no_id:
+        if prof.scn_required and prof.scn_source != "plan":
+            problems.append(f"Scenario 머리줄에 ID 없음 {len(no_id)}개: " + " · ".join(no_id[:3])
+                            + (" …" if len(no_id) > 3 else "") + " ([ids] scenario_required = false 면 경고만)")
+    if d:
+        problems += link_features(prof, d, rows)
     manual = {}
     if loop:
         for r in parse_table(loop, "수동 확인"):
-            m = prof.re_scn.search(r.get("Scenario", ""))
+            m = prof.re_scn.search(r.get("Scenario", "") or r.get("ID", ""))
             if m:
-                manual[m.group(0)] = r.get("결과", "")
-    count = link_tests(prof, rows, result_globs or prof.result_globs(), manual)
+                ev = r.get("증거", "") or r.get("캡처", "")
+                manual[m.group(0)] = (r.get("결과", "") or r.get("판정", ""), ev)
+    count = link_tests(prof, rows, all_result_globs(prof, result_globs), manual)
+    count["no_id"] = len(no_id)
+    count["merged"] = len(merged)
     return [rows[k] for k in sorted(rows)], count, problems
 
 
+# ---------------------------------------------------------------- TC 문서 (Scenario → 단계별 시나리오 .feature)
+#
+# 스펙이 정본이고 TC 문서는 스펙에서 나온다. 형식은 Gherkin 한 파일에 Scenario 하나.
+#   @SCN-AUTH-0003 @spec-1a2b3c4d          ← Scenario ID · 원본 Scenario 지문 (스펙이 바뀌면 낡음)
+#   Given/When/Then = 준비/조작/확인. 확인(Then)마다 바로 위 줄에 「# 근거: THEN 1」·「# 근거: 화면」.
+#   「# 근거: 정책 필요」 = 스펙에 없는 기대값 → 관문 실패 (질문으로 올려 스펙을 먼저 고친다)
+#   실행할 수 없으면 @막힘 태그 + 「# 막힘: 이유」.
+
+def scn_text(s: dict) -> str:
+    title = s["title"].replace(s["id"] or "", "").strip()
+    body = [re.sub(r"\s+", " ", b.replace("**", "")).strip() for b in s["body"]]
+    return "\n".join([title] + [b for b in body if b])
+
+
+def scn_hash(s: dict) -> str:
+    return hashlib.sha256(scn_text(s).encode("utf-8")).hexdigest()[:8]
+
+
+STEP_DEFAULT = {"given": ["Given"], "when": ["When"], "then": ["Then"], "and": ["And"], "but": ["But"]}
+_step_re: re.Pattern | None = None
+_step_kind: dict[str, str] = {}
+
+
+def set_step_keywords(extra: dict) -> None:
+    """[plan] step_keywords = { then = ["그러면"], and = ["그리고"] } — 영어 기본에 더한다."""
+    global _step_re, _step_kind
+    _step_kind = {}
+    for kind, words in STEP_DEFAULT.items():
+        for w in list(words) + [x for x in (extra.get(kind) or []) if isinstance(x, str)]:
+            _step_kind[w.lower()] = kind.upper()
+    alt = "|".join(re.escape(w) for w in sorted(_step_kind, key=len, reverse=True))
+    _step_re = re.compile(rf"^(?:\*\*)?({alt})(?:\*\*)?(?:\s+|$)(.*)", re.I)
+
+
+set_step_keywords({})
+
+
+def spec_parts(body: list[str]) -> list[tuple[str, str]]:
+    """Scenario 본문 → [(GIVEN|WHEN|THEN, 문장)]. AND·BUT 은 바로 앞 갈래를 따른다.
+
+    `- **THEN** …`(OpenSpec)도 `그러면 …`(Gherkin, 키워드는 [plan] step_keywords)도 읽는다.
+    """
+    out, cur = [], "WHEN"
+    for b in body:
+        t = re.sub(r"^[-*+]\s+", "", b.strip())
+        m = _step_re.match(t) if _step_re else None
+        if m:
+            k = _step_kind.get(m[1].lower(), "")
+            if k in ("GIVEN", "WHEN", "THEN"):
+                cur = k
+            t = m[2]
+        t = t.replace("**", "").strip()
+        if t:
+            out.append((cur, t))
+    return out
+
+
+def parse_feature(text: str, sid: str, scn: dict | None) -> dict:
+    """TC 문서 검사. state: 정상 · 낡음 · 형식 오류 · 막힘."""
+    tags: list[str] = []
+    steps: list[dict] = []
+    errors: list[str] = []
+    blocked, basis, kind, scns, in_doc = "", None, None, 0, False
+    thens =[t for k, t in spec_parts(scn["body"]) if k == "THEN"] if scn else []
+    for n, line in enumerate(text.split("\n"), 1):
+        s = line.strip()
+        if s.startswith('"""') or s.startswith("```"):
+            in_doc = not in_doc
+            continue
+        if in_doc or not s or s.startswith("|"):
+            continue
+        if s.startswith("#"):
+            m = re.match(r"#\s*근거\s*[:：]\s*(.+)$", s)
+            if m:
+                basis = (m[1].strip(), n)
+            m = re.match(r"#\s*막힘\s*[:：]\s*(.+)$", s)
+            if m:
+                blocked = m[1].strip()
+            continue
+        if s.startswith("@"):
+            tags += s.split()
+            continue
+        if s.startswith("Feature:"):
+            continue
+        if re.match(r"^(Scenario|Example):", s):
+            scns += 1
+            if not has_id(s, sid):
+                errors.append(f"{n}행: Scenario 이름에 {sid} 가 없다")
+            continue
+        if re.match(r"^(Scenario Outline|Scenario Template|Background|Examples|Rule):", s):
+            errors.append(f"{n}행: {s.split(':')[0]} 는 쓰지 않는다 — 파일 하나에 Scenario 하나, Given·When·Then 만")
+            continue
+        m = STEP_RE.match(s)
+        if not m:
+            errors.append(f"{n}행: Gherkin 단계가 아니다: {s[:40]}")
+            continue
+        kw, body = m[1], m[2].strip()
+        if kw in STEP_KIND:
+            kind = STEP_KIND[kw]
+        elif kind is None:
+            errors.append(f"{n}행: {kw} 앞에 Given·When·Then 이 없다")
+            continue
+        if re.fullmatch(r"\(.*\)", body):
+            errors.append(f"{n}행: 빈칸이 남았다 {body}")
+        step = {"kw": kw, "text": body, "kind": kind, "line": n, "basis": ""}
+        if kind == "확인":
+            if basis and basis[1] < n:
+                step["basis"] = basis[0]
+            else:
+                errors.append(f"{n}행: 확인 단계 바로 위에 「# 근거: THEN n」(스펙) 또는 「# 근거: 화면」이 없다")
+        basis = None
+        steps.append(step)
+    if f"@{sid}" not in tags:
+        errors.append(f"태그 @{sid} 가 없다")
+    if scns != 1:
+        errors.append(f"Scenario 가 {scns}개 — 파일 하나에 하나")
+    if not any(s["kind"] == "조작" for s in steps) or not any(s["kind"] == "확인" for s in steps):
+        errors.append("When(조작)과 Then(확인)이 하나 이상씩 있어야 한다")
+    covered: set[int] = set()
+    for st in steps:
+        b = st["basis"]
+        if not b:
+            continue
+        if "정책" in b:
+            errors.append(f"{st['line']}행: 스펙에 없는 기대값(정책 필요) — review.md 질문으로 올리고 스펙을 먼저 고친다")
+        elif b != "화면":
+            nums = [int(x) for x in re.findall(r"\d+", b)] if re.match(r"(?i)THEN\b", b) else []
+            if not nums:
+                errors.append(f"{st['line']}행: 근거는 「THEN n」·「화면」·「정책 필요」 중 하나: {b}")
+            for x in nums:
+                if not 1 <= x <= len(thens):
+                    errors.append(f"{st['line']}행: 스펙에 THEN {x} 이 없다 (THEN {len(thens)}개)")
+                covered.add(x)
+    for i, t in enumerate(thens, 1):
+        if i not in covered:
+            errors.append(f"스펙 THEN {i} 을 확인하는 단계가 없다: {t}")
+    stamp = next((t[len("@spec-"):] for t in tags if t.startswith("@spec-")), "")
+    if not stamp:
+        errors.append("원본 지문 태그 @spec-… 가 없다 (tc --stamp)")
+    blocked = blocked or ("이유 없음" if "@막힘" in tags else "")
+    if blocked and "@막힘" not in tags:
+        errors.append("「# 막힘:」이 있으면 @막힘 태그도 단다")
+    state = "형식 오류" if errors else ("낡음" if scn and stamp != scn_hash(scn) else ("막힘" if blocked else "정상"))
+    return {"state": state, "errors": errors, "steps": steps, "blocked": blocked, "stamp": stamp}
+
+
+def feature_path(d: Path, sid: str) -> Path:
+    return d / TC_DIR / f"{sid}.feature"
+
+
+def link_features(prof: Profile, d: Path, rows: dict[str, dict]) -> list[str]:
+    """rows 에 tc(TC 문서 검사 결과)를 붙인다. 스펙에 없는 Scenario 의 TC 문서는 문제로 돌려준다."""
+    problems = []
+    for sid, row in rows.items():
+        row.setdefault("need_tc", False)
+        p = feature_path(d, sid)
+        row["tc"] = None
+        if p.exists():
+            scn = {"id": sid, "title": row["title"], "body": row["body"]} if row.get("body") else None
+            row["tc"] = {**parse_feature(read_text(p) or "", sid, scn), "path": rel(prof, p)}
+    if (d / TC_DIR).is_dir():
+        for p in sorted((d / TC_DIR).glob("*.feature")):
+            if p.stem not in rows:
+                problems.append(f"스펙에 없는 Scenario 의 TC 문서: {rel(prof, p)} (지우거나 스펙에 Scenario 를 둔다)")
+    return problems
+
+
+def tc_doc_gaps(rows: list[dict]) -> tuple[list[str], list[str]]:
+    """(관문 실패, 대기) — TC 문서가 필요한 Scenario 와 있는 TC 문서."""
+    errs, waits = [], []
+    for r in rows:
+        tc = r.get("tc")
+        if tc is None:
+            if r.get("need_tc"):
+                errs.append(f"{r['id']} TC 문서 없음 (tc --change <id> --scaffold 로 뼈대)")
+            continue
+        if tc["state"] == "형식 오류":
+            errs += [f"{r['id']} TC 문서 {e}" for e in tc["errors"][:5]]
+        elif tc["state"] == "낡음":
+            errs.append(f"{r['id']} 스펙 Scenario 가 바뀌었다 — TC 문서 단계를 다시 맞추고 tc --stamp {r['id']}")
+        elif tc["state"] == "막힘":
+            waits.append(f"{r['id']} TC 문서 막힘: {tc['blocked']}")
+    return errs, waits
+
+
+def feature_skeleton(cid: str, sid: str, scn: dict, spec_path: str) -> str:
+    parts = spec_parts(scn["body"])
+    out = ["# specloop TC 문서 — 스펙 Scenario 에서 나왔다. 스펙이 정본이다.",
+           f"# 스펙: {spec_path}",
+           "# 스펙이 바뀌면 단계를 다시 맞추고 tc --stamp. 쓰는 법: references/core.md 「TC 문서」",
+           f"@{sid} @spec-{scn_hash(scn)}",
+           f"Feature: {cid}", "",
+           f"  Scenario: {scn['title']}"]
+    out += [f"    # 스펙 {k}: {t}" for k, t in parts]
+    out += ["    Given (준비할 상태와 데이터 — 계정·값을 따옴표로 구체적으로)",
+            "    When (사용자 조작 — 화면에서 누르고 입력하는 말로)"]
+    n_then = sum(1 for k, _ in parts if k == "THEN") or 1
+    for i in range(1, n_then + 1):
+        out += [f"    # 근거: THEN {i}", "    Then (눈에 보이는 결과 — 문구·값·화면)"]
+    return "\n".join(out) + "\n"
+
+
+def stamp_feature(text: str, h: str) -> str:
+    if re.search(r"@spec-[0-9a-f]+", text):
+        return re.sub(r"@spec-[0-9a-f]+", f"@spec-{h}", text, count=1)
+    return re.sub(r"^(\s*)(@\S.*)$", rf"\1\2 @spec-{h}", text, count=1, flags=re.M)
+
+
+def latest_features(prof: Profile) -> dict[str, Path]:
+    """Scenario ID → 가장 최근 TC 문서 (진행 중 change 가 아카이브보다 앞선다). 회귀 QA 용."""
+    out: dict[str, Path] = {}
+    arch = prof.changes / "archive"
+    dirs = sorted(p for p in arch.iterdir() if p.is_dir()) if arch.is_dir() else []
+    dirs += sorted(p for p in prof.changes.iterdir() if p.is_dir() and p.name != "archive") if prof.changes.is_dir() else []
+    for d in dirs:
+        for p in (d / TC_DIR).glob("*.feature") if (d / TC_DIR).is_dir() else []:
+            out[p.stem] = p
+    return out
+
+
 MANUAL = [   # 수동 확인 「결과」 칸 → (tc 결과, 셈)
-    (("P", "PASS", "통과", "OK"), "수동 통과", "pass"),
-    (("F", "FAIL", "실패"), "수동 실패", "fail"),
+    (("P", "PASS", "통과", "OK", "○", "O"), "수동 통과", "pass"),
+    (("F", "FAIL", "실패", "×", "X"), "수동 실패", "fail"),
     (("B", "막힘", "BLOCKED"), "수동 막힘", "unrun"),
-    (("N/A", "NA", "제외"), "수동 제외", "pass"),
+    (("N/A", "NA", "제외", "범위", "범위밖"), "수동 제외", "pass"),
 ]
 
 
@@ -678,25 +1148,30 @@ def manual_result(v: str) -> tuple[str, str]:
     return "수동 확인", "pass"          # 자유 서술 ("확인함 — 홍길동") 은 확인으로 본다
 
 
-def link_tests(prof: Profile, rows: dict[str, dict], rglobs: list[str], manual: dict[str, str] | None = None) -> dict:
+def link_tests(prof: Profile, rows: dict[str, dict], rglobs: list[str],
+               manual: dict[str, tuple[str, str]] | None = None) -> dict:
     """rows(Scenario ID → 행)에 테스트 위치·결과·증거를 채운다. 행에 kind(자동/수동)가 있어야 한다.
 
-    테스트 파일에 ID 가 없어도 결과(JUnit) 이름에 ID 가 있으면 연결된 것으로 본다 (E2E 실행기 팩).
+    테스트 파일에 ID 가 없어도 결과(JUnit) 이름에 ID 가 있으면 연결된 것으로 본다 (E2E 실행기).
+    manual: Scenario ID → (「수동 확인」 결과, 증거).
     """
     manual = manual or {}
     hits: dict[str, list[str]] = {}
-    for f in (f for f in all_files(prof.root) if match_any(f, prof.test_globs())):
+    any_id = re.compile(r"(?<![A-Za-z0-9])(" + "|".join(re.escape(s) for s in sorted(rows, key=len, reverse=True))
+                        + r")(?![A-Za-z0-9])") if rows else None
+    for f in (f for f in all_files(prof.root) if match_any(f, prof.test_globs())) if any_id else []:
         t = read_text(prof.root / f) or ""
         for n, line in enumerate(t.split("\n"), 1):
-            for sid in rows:
-                if has_id(line, sid):
-                    hits.setdefault(sid, []).append(f"{f}:{n}")
+            for sid in dict.fromkeys(m[1] for m in any_id.finditer(line)):
+                hits.setdefault(sid, []).append(f"{f}:{n}")
     cases = load_results(prof.root, rglobs) if rglobs else []
-    count = {"pass": 0, "fail": 0, "unrun": 0, "missing": 0}
+    count = {"pass": 0, "fail": 0, "unrun": 0, "missing": 0, "human": 0}
     for sid, row in sorted(rows.items()):
         row["tests"], row["evidence"] = hits.get(sid, []), []
+        res, ev = manual.get(sid, ("", ""))
         if row["kind"] == "수동":
-            row["result"], c = manual_result(manual.get(sid, ""))
+            row["result"], c = manual_result(res)
+            row["evidence"] = [ev] if ev else []
             count[c] += 1
             continue
         matched = [c for c in cases if has_id(c["name"], sid) or has_id(c["classname"], sid)]
@@ -709,6 +1184,10 @@ def link_tests(prof: Profile, rows: dict[str, dict], rglobs: list[str], manual: 
         sts = [c["status"] for c in matched]
         if not row["tests"]:
             row["result"] = "테스트 없음"; count["missing"] += 1
+            if res:      # 사람이 손으로 본 결과는 따로 센다. 테스트를 대신하지 않는다 (그러려면 Scenario 를 수동으로)
+                row["result"] += f" · 사람 확인 {res}"
+                row["evidence"] = [ev] if ev else []
+                count["human"] += 1
         elif not cases:
             row["result"] = "결과 없음"; count["unrun"] += 1
         elif not sts:
@@ -720,6 +1199,7 @@ def link_tests(prof: Profile, rows: dict[str, dict], rglobs: list[str], manual: 
         else:
             row["result"] = "통과"; count["pass"] += 1
     count["cases"] = len(cases)
+    count["result_files"] = sorted({c["source"] for c in cases})
     return count
 
 
@@ -728,15 +1208,21 @@ def render_tc(cid: str, rows: list[dict], count: dict, rev: str) -> str:
            f"> `specloop tc` 가 스펙·테스트·실행 결과에서 생성한다. 손으로 고치지 않는다. "
            f"(생성 {dt.date.today().isoformat()} · 리비전 {rev or '-'})", "",
            f"통과 {count['pass']} · 실패 {count['fail']} · 미실행 {count['unrun']} · 테스트 없음 {count['missing']}", "",
-           "| Scenario | 내용 | 표면 | 종류 | 테스트 | 결과 |" + (" 증거 |" if any(r.get("evidence") for r in rows) else ""),
-           "|---|---|---|---|---|---|" + ("---|" if any(r.get("evidence") for r in rows) else "")]
+           "| Scenario | 내용 | 표면 | 종류 | TC 문서 | 테스트 | 결과 |" + (" 증거 |" if any(r.get("evidence") for r in rows) else ""),
+           "|---|---|---|---|---|---|---|" + ("---|" if any(r.get("evidence") for r in rows) else "")]
     with_ev = any(r.get("evidence") for r in rows)
     for r in rows:
         title = r["title"].replace(r["id"], "").strip() or "-"
         steps = " / ".join(b.lstrip("- ").replace("**", "") for b in r["body"][:4])
         what = f"{title}<br>{steps}" if steps else title
         tests = "<br>".join(f"`{t}`" for t in r["tests"][:3]) or "-"
-        line = f"| {r['id']} | {what.replace('|', '/')} | {r['surface'] or '-'} | {r['kind']} | {tests} | {r['result']} |"
+        tc = r.get("tc")
+        if tc:
+            doc = f"`{TC_DIR}/{r['id']}.feature` {len(tc['steps'])}단계" + ("" if tc["state"] == "정상" else f" · {tc['state']}")
+        else:
+            doc = "없음" if r.get("need_tc") else "-"
+        line = (f"| {r['id']} | {what.replace('|', '/')} | {r['surface'] or '-'} | {r['kind']} | {doc} | {tests}"
+                f" | {r['result']} |")
         if with_ev:
             line += " " + ("<br>".join(f"`{e}`" for e in r.get("evidence", [])[:3]) or "-") + " |"
         out.append(line)
@@ -745,9 +1231,30 @@ def render_tc(cid: str, rows: list[dict], count: dict, rev: str) -> str:
 
 # ---------------------------------------------------------------- 명령
 
+def surface_id_tests(prof: Profile) -> dict[str, tuple[int, int]]:
+    """표면 → (테스트 파일 수, 그중 Scenario ID 를 적은 파일 수)."""
+    out = {}
+    files = all_files(prof.root)
+    for s in prof.surfaces:
+        tf = [f for f in files if match_any(f, s.get("tests", []))]
+        n = sum(1 for f in tf if prof.re_scn.search(read_text(prof.root / f) or ""))
+        out[s.get("name", "?")] = (len(tf), n)
+    return out
+
+
 def cmd_doctor(prof: Profile, a) -> int:
     errs, warns = [], []
-    print(f"프로필: {prof.name} · {prof.layout} · {prof.strength}")
+    print(f"프로필: {prof.name} · {prof.layout} · {prof.strength}"
+          + (f" · 덮어쓰기: {', '.join(prof.overrides)}" if prof.overrides else ""))
+    print(f"Python: {sys.version.split()[0]} ({sys.executable})")
+    if sys.version_info < (3, 11):
+        errs.append("Python 3.11 이상이 필요하다 (tomllib). Windows 는 py -3.11")
+    warns += [f"프로필: {w}" for w in prof.warnings]
+    if prof.scn_source != "spec":
+        n = len(plan_scenarios(prof))
+        print(f"Scenario 정본: {prof.scn_source} · 기획 문서 Scenario {n}")
+        if n == 0:
+            warns.append("기획 문서에서 Scenario 를 하나도 못 찾았다 ([plan] globs·scenario_keywords, [ids] scenario 확인)")
     print(f"스펙 집: {prof.spec_home} {'(이 저장소)' if prof.is_spec_home else '(외부)'}")
     exe = shutil.which("openspec")
     if exe is None:
@@ -763,6 +1270,16 @@ def cmd_doctor(prof: Profile, a) -> int:
         warns.append("멀티레포 코드 저장소인데 spec.lock_file 이 비었다")
     if prof.plan_root and not prof.plan_root.exists():
         warns.append(f"기획 경로 없음: {prof.plan_root}")
+    elif prof.plan_root and (prof.plan_root / ".git").exists():
+        head = git(prof.plan_root, "rev-parse", "--abbrev-ref", "HEAD", check=False).strip()
+        sha = git(prof.plan_root, "rev-parse", "--short", "HEAD", check=False).strip()
+        if prof.plan_ref:
+            ref = git(prof.plan_root, "rev-parse", "--short", prof.plan_ref, check=False).strip()
+            print(f"기획: {prof.plan_ref} ({ref or '없음'}) 에서 읽음 · 체크아웃은 {head}@{sha}")
+            if not ref:
+                errs.append(f"[plan] ref '{prof.plan_ref}' 가 기획 저장소에 없다 (git fetch?)")
+        else:
+            print(f"기획: 체크아웃 {head}@{sha} 을 읽음 (정본 브랜치로 고정하려면 [plan] ref)")
     if prof.tracker:
         print(f"트래커 어댑터: {prof.tracker.get('kind', '?')}" + (f" ({prof.tracker['adapter']})" if prof.tracker.get("adapter") else ""))
         ad = prof.tracker.get("adapter")
@@ -784,10 +1301,19 @@ def cmd_doctor(prof: Profile, a) -> int:
         print(f"표면 {s.get('name')}: {s.get('root')}{'' if r.exists() else '  ← 경로 없음'}"
               f" · 동작 glob {len(s.get('behavior', []))} · 테스트 glob {len(s.get('tests', []))}")
     files = all_files(prof.root)
+    for name, (nf, ni) in surface_id_tests(prof).items():
+        print(f"표면 {name}: 테스트 파일 {nf} · Scenario ID 를 적은 파일 {ni}")
+        if nf and not ni:
+            warns.append(f"표면 {name}: Scenario ID 를 적은 테스트가 0 — 이 표면에서 구현한 Scenario 는 전부 「테스트 없음」으로 나온다")
+    nb = sum(1 for f in files if match_any(f, prof.behavior_globs()))
+    beh = [f for f in files if match_any(f, prof.behavior_globs())]
     for g in GRADE_ORDER:
         n = sum(1 for f in files if prof.grade(f) == g)
-        print(f"등급 {g}: 패턴 {len(prof.grades[g])} · 해당 파일 {n}")
-    nb = sum(1 for f in files if match_any(f, prof.behavior_globs()))
+        nbg = sum(1 for f in beh if prof.grade(f) == g)
+        ratio = f" · 동작 파일의 {nbg * 100 // len(beh)}%" if beh else ""
+        print(f"등급 {g}: 패턴 {len(prof.grades[g])} · 해당 파일 {n}{ratio}")
+        if g == "forbidden" and beh and nbg * 2 > len(beh):
+            warns.append(f"동작 파일의 {nbg * 100 // len(beh)}% 가 가정 금지(forbidden)다 — 거의 모든 작업이 멈춰서 묻게 된다. 패턴을 좁힌다")
     nt = sum(1 for f in files if match_any(f, prof.test_globs()))
     print(f"동작 파일 {nb} · 테스트 파일 {nt} · 진행 중 바퀴 {len(active_loops(prof))}")
     if nb == 0:
@@ -889,6 +1415,8 @@ def stage_gaps(prof: Profile, cid: str, code: str, results: list[str] | None) ->
     def tc_gaps(allow_manual_wait: bool) -> None:
         rows, _, problems = tc_matrix(prof, cid, results)
         gaps.extend(problems)
+        doc_errs, _ = tc_doc_gaps(rows)          # 막힘은 수동 대기처럼 기다릴 수 있다
+        gaps.extend(doc_errs)
         for r in rows:
             res = r["result"]
             if res in ("수동 대기", "수동 막힘") and allow_manual_wait:
@@ -903,7 +1431,8 @@ def stage_gaps(prof: Profile, cid: str, code: str, results: list[str] | None) ->
             p = run(["openspec", "validate", cid, "--strict", "--no-interactive"], prof.spec_home, check=False, shell=True)
             if p.returncode != 0:
                 gaps.append("openspec validate --strict 실패: " + (p.stdout + p.stderr).strip()[-500:])
-        gaps += [f"Scenario 머리줄에 ID 없음: {s['title']}" for s in change_scenarios(prof, d) if not s["id"]]
+        if prof.scn_required and prof.scn_source != "plan":
+            gaps += [f"Scenario 머리줄에 ID 없음: {s['title']}" for s in change_scenarios(prof, d) if not s["id"]]
         for r in parse_table(loop, "결정 필요"):
             if r.get("등급", "") in ("forbidden", "가정 금지") and (r.get("상태") or "대기") in ("대기", ""):
                 gaps.append(f"가정 금지 결정에 답이 없다: #{r.get('#', '?')} {r.get('무엇을 정하나', '')}")
@@ -927,7 +1456,7 @@ def stage_gaps(prof: Profile, cid: str, code: str, results: list[str] | None) ->
         for r in parse_table(read_text(d / REVIEW) or "", "스펙·기획 반영 제안"):
             if not r.get("승인"):
                 gaps.append(f"승인 칸이 빈 반영 제안: {r.get('대상', '')} — {r.get('무엇을 바꾸나', '')}")
-        if not archived:
+        if not archived and prof.archive == "same_pr":
             gaps.append(f"아직 archive 안 됨 (openspec archive {cid} --yes)")
         tc_gaps(allow_manual_wait=True)
     elif code == "5-close":
@@ -1064,42 +1593,306 @@ def cmd_asm(prof: Profile, a) -> int:
     return 1 if errors else 0
 
 
+def tc_docs(prof: Profile, cid: str, d: Path, a) -> None:
+    """--scaffold: TC 문서가 필요한데 없는 Scenario 에 뼈대. --stamp: 단계를 다시 맞춘 TC 문서에 지금 스펙 지문."""
+    scns = {s["id"]: s for s in change_scenarios(prof, d) if s["id"]}
+    rows, _, _ = tc_matrix(prof, cid, [])
+    if a.scaffold:
+        made = 0
+        for r in rows:
+            p = feature_path(d, r["id"])
+            if r.get("need_tc") and not p.exists() and r["id"] in scns:
+                s = scns[r["id"]]
+                p.parent.mkdir(parents=True, exist_ok=True)
+                write_utf8(p, feature_skeleton(cid, r["id"], s, rel(prof, s["file"])))
+                print(f"  뼈대: {rel(prof, p)}")
+                made += 1
+        if not made:
+            print("  뼈대를 만들 Scenario 없음 (loop.md 「Scenario」 표 화면=예 또는 수동인데 TC 문서가 없는 것)")
+    for sid in a.stamp or []:
+        p = feature_path(d, sid)
+        if sid not in scns or not p.exists():
+            raise UsageError(f"{sid}: 이 change 의 Scenario 나 TC 문서가 없다")
+        text = read_text(p) or ""
+        h = scn_hash(scns[sid])
+        res = parse_feature(stamp_feature(text, h), sid, scns[sid])
+        if res["errors"]:
+            raise UsageError(f"{sid}: 형식 오류가 있어 지문을 찍지 않는다 — " + " / ".join(res["errors"][:5]))
+        write_utf8(p, stamp_feature(text, h))
+        print(f"  지문: {rel(prof, p)} @spec-{h}")
+
+
+def result_note(prof: Profile, count: dict) -> str:
+    """결과 파일이 언제 것인지 — 일부만 다시 돌려 덮인 「미실행」과 진짜 미실행을 가리게."""
+    files = count.get("result_files", [])
+    if not files:
+        cmds = [f"{s.get('name')}: {s['test']}" for s in prof.surfaces if s.get("test")]
+        return ("결과 파일 없음 — JUnit XML 을 만드는 명령으로 돌리고 --results 로 준다"
+                + (" (프로필: " + " · ".join(cmds) + ")" if cmds else ""))
+    ts = []
+    for f in files:
+        try:
+            ts.append(dt.datetime.fromtimestamp((prof.root / f).stat().st_mtime))
+        except OSError:
+            pass
+    when = (f" · {min(ts):%m-%d %H:%M} ~ {max(ts):%m-%d %H:%M}" if ts else "")
+    return f"결과 파일 {len(files)}개 · testcase {count.get('cases', 0)}{when} (미실행이 많으면 일부만 다시 돌려 덮인 것인지 본다)"
+
+
 def cmd_tc(prof: Profile, a) -> int:
     cids = [resolve_change(prof, a.change)] if a.change else [d.name for d in active_loops(prof)]
     cids = [c for c in cids if c]
     if not cids:
         raise UsageError("진행 중 바퀴가 없다. --change <id>")
+    if a.audit is not None:
+        return cmd_audit(prof, cids, a.audit, a.seed, a.results)
     rev = git(prof.root, "rev-parse", "--short", "HEAD", check=False).strip()
     for cid in cids:
-        d, _ = change_dir(prof, cid)
+        d, archived = change_dir(prof, cid)
         if not d:
             raise UsageError(f"change 가 없다: {cid}")
+        if a.scaffold or a.stamp:
+            if not prof.is_spec_home:
+                raise UsageError("TC 문서는 스펙 집에서 쓴다")
+            tc_docs(prof, cid, d, a)
         rows, count, problems = tc_matrix(prof, cid, a.results)
         text = render_tc(cid, rows, count, rev)
         print(f"[{cid}] Scenario {len(rows)} · 통과 {count['pass']} · 실패 {count['fail']}"
               f" · 미실행 {count['unrun']} · 테스트 없음 {count['missing']}")
         for r in rows:
-            if r["result"] in ("테스트 없음", "실패", "미실행", "skip", "결과 없음", "수동 대기", "수동 실패", "수동 막힘"):
+            if r["result"].startswith("테스트 없음") or r["result"] in (
+                    "실패", "미실행", "skip", "결과 없음", "수동 대기", "수동 실패", "수동 막힘"):
                 print(f"  {r['result']}\t{r['id']}\t{r['title']}")
-                if r["result"] == "테스트 없음":
+                if r["result"].startswith("테스트 없음"):
                     for b in r["body"]:
                         print(f"      {b}")
+        doc_errs, doc_waits = tc_doc_gaps(rows)
+        for e in doc_errs + doc_waits:
+            print(f"  TC 문서: {e}")
         for p in problems:
             print(f"  문제: {p}")
+        print("  " + result_note(prof, count))
+        if any(r["result"].startswith("테스트 없음") for r in rows):
+            dead = [n for n, (nf, ni) in surface_id_tests(prof).items() if nf and not ni]
+            if dead:
+                print(f"  표면 {', '.join(dead)}: Scenario ID 를 적은 테스트가 0 — 「테스트 없음」 중 그 표면 것은 표면 전체가 연결 안 된 탓")
+        if count.get("no_id") and not any("ID 없음" in p for p in problems):
+            print(f"  ID 없는 Scenario {count['no_id']}개는 TC 표에서 빠졌다 (머리줄에 ID 를 달면 들어온다)")
+        if count.get("merged"):
+            print(f"  합치거나 없앤 기획 Scenario {count['merged']}개는 TC 표에서 뺐다 ([plan] merged_pattern)")
         if a.write:
             if not prof.is_spec_home:
                 print("  (멀티레포 코드 저장소: tc.md 는 스펙 집에서 쓴다 — 출력만)")
             else:
                 write_utf8(d / TC, text)
                 print(f"  썼다: {d / TC}")
+    if audit_note(prof):
+        print(audit_note(prof))
     return 0
+
+
+# ---------------------------------------------------------------- 표본 감사 (ID 연결 + 통과 ≠ 그 Scenario 를 검증)
+#
+# 연결된 (Scenario, 테스트) 쌍에서 무작위로 뽑아 「그러면 절 ↔ 테스트 단정 줄」을 나란히 적는다.
+# 판정(맞음 · 약함 · 틀린 연결 · 무의미)은 사람·에이전트가 채운다. 자동 판정은 하지 않는다.
+
+AUDIT = "tc-audit.md"
+AUDIT_VERDICTS = ("맞음", "약함", "틀린 연결", "무의미")
+ASSERT_RE = re.compile(r"assert|expect|verify|should|\.to(Be|Equal|Have|Contain|Throw)|isEqualTo|isTrue|isFalse"
+                       r"|isNull|isNotNull|hasSize|contains|then\(|must|require\(|check\(", re.I)
+TEST_START_RE = re.compile(r"@Test\b|^\s*(it|test|testWidgets|describe|scenario)\s*\(|^\s*def test_|^\s*(async\s+)?fun\s|^\s*@ParameterizedTest")
+
+
+def test_asserts(prof: Profile, loc: str, limit: int = 60) -> list[str]:
+    """file:line(Scenario ID 를 적은 줄)부터 다음 테스트 시작 전까지의 단정 줄."""
+    f, _, n = loc.rpartition(":")
+    lines = (read_text(prof.root / f) or "").split("\n")
+    start = int(n) if n.isdigit() else 1
+    out = []
+    for i in range(start - 1, min(len(lines), start - 1 + limit)):
+        if i > start + 1 and TEST_START_RE.search(lines[i]):
+            break
+        if ASSERT_RE.search(lines[i]):
+            out.append(f"{i + 1}: {lines[i].strip()}")
+    return out
+
+
+def audit_thens(prof: Profile, r: dict) -> list[str]:
+    """Scenario 의 「그러면」 절. 정본이 기획(plan)이면 기획 문서 본문에서, both 면 둘 다(기획 쪽에 표시)."""
+    spec = [x for k, x in spec_parts(r.get("body", [])) if k == "THEN"]
+    if prof.scn_source == "spec":
+        return spec
+    s = plan_scenarios(prof).get(r["id"])
+    plan = [x for k, x in spec_parts(s["body"]) if k == "THEN"] if s else []
+    if prof.scn_source == "plan":
+        return plan or spec
+    return spec + [f"(기획) {x}" for x in plan if x not in spec]
+
+
+def audit_pairs(prof: Profile, cids: list[str], results: list[str] | None) -> dict[tuple[str, str], dict]:
+    pairs = {}
+    for c in cids:
+        rows, _, _ = tc_matrix(prof, c, results)
+        for r in rows:
+            if r.get("kind") == "수동":
+                continue
+            thens = audit_thens(prof, r)
+            for loc in r.get("tests", []):
+                if not loc.startswith("(결과)"):
+                    pairs[(r["id"], loc)] = {"change": c, "result": r.get("result", ""), "thens": thens}
+    return pairs
+
+
+def cmd_audit(prof: Profile, cids: list[str], n: int, seed: int | None, results: list[str] | None) -> int:
+    out = prof.root / ".specloop" / AUDIT
+    old = parse_table(read_text(out) or "", "표본") if out.exists() else []
+    keep = {(r.get("Scenario", ""), r.get("테스트", "").strip("`")): r for r in old}
+    pairs = audit_pairs(prof, cids, results)
+    fresh = sorted(k for k in pairs if k not in keep)
+    pick = random.Random(seed).sample(fresh, min(n, len(fresh)))
+    rows = list(keep.items()) + [(k, {"판정": "", "메모": ""}) for k in sorted(pick)]
+    lines = ["# 표본 감사 — Scenario 「그러면」 ↔ 테스트 단정", "",
+             f"`specloop tc --audit` 가 연결된 (Scenario, 테스트) 쌍에서 뽑았다. 판정 칸에 {' · '.join(AUDIT_VERDICTS)} 중 하나를 적는다.",
+             "약함: 그러면 절 일부만 확인(「그리고」 누락), 부재만 확인, mock 호출만 확인 등. 다음 `tc`·`check` 가 이 표를 센다.",
+             "다시 돌리면 판정한 줄은 그대로 두고 새 표본만 더한다.", "",
+             "## 표본", "", "| Scenario | 테스트 | 판정 | 메모 |", "|---|---|---|---|"]
+    for (sid, loc), r in rows:
+        lines.append(f"| {sid} | `{loc}` | {r.get('판정', '')} | {r.get('메모', '')} |")
+    lines += ["", "## 내용", ""]
+    for (sid, loc), _ in rows:
+        pr = pairs.get((sid, loc))
+        lines.append(f"### {sid} — `{loc}`" + (f" ({pr['change']} · {pr['result']})" if pr else " (지금은 연결 없음)"))
+        if pr:
+            lines += ["그러면:"] + [f"- {x}" for x in pr["thens"] or ["(스펙 본문에 THEN 없음)"]]
+            lines += ["단정:"] + [f"- `{x}`" for x in test_asserts(prof, loc) or ["(단정으로 보이는 줄 없음)"]]
+        lines.append("")
+    write_utf8(out, "\n".join(lines))
+    print(f"표본 감사: {out} · 새 표본 {len(pick)} (연결 쌍 {len(pairs)} · 이미 표에 {len(keep)})")
+    note = audit_note(prof)
+    if note:
+        print(note)
+    return 0
+
+
+def audit_note(prof: Profile) -> str:
+    p = prof.root / ".specloop" / AUDIT
+    if not p.exists():
+        return ""
+    rows = parse_table(read_text(p) or "", "표본")
+    got = {v: sum(1 for r in rows if r.get("판정", "").strip() == v) for v in AUDIT_VERDICTS}
+    done = sum(got.values())
+    if not rows:
+        return ""
+    bad = done - got["맞음"]
+    rate = f" — 맞음이 아닌 비율 {round(100 * bad / done)}%" if done else ""
+    return (f"표본 감사 {len(rows)} · 판정 {done} (" + " · ".join(f"{k} {v}" for k, v in got.items()) + f"){rate}"
+            + (f" · 판정 안 한 것 {len(rows) - done}" if len(rows) > done else "")
+            + " — 「통과」는 ID 연결 + 실행 통과일 뿐, 그 Scenario 를 검증하는지는 이 표가 본다")
+
+
+def validate_issues(cwd: Path, target: list[str]) -> tuple[bool, set[tuple[str, str, str]] | None, str]:
+    """openspec validate --strict --json. (통과, 문제 집합 — JSON 을 못 읽으면 None, 원문)."""
+    p = run(["openspec", "validate", *target, "--strict", "--json", "--no-interactive"], cwd, check=False, shell=True)
+    raw = (p.stdout + p.stderr).strip()
+    try:
+        data = json.loads(p.stdout[p.stdout.index("{"):])
+    except (ValueError, json.JSONDecodeError):
+        return p.returncode == 0, None, raw
+    issues = {(i.get("level", ""), i.get("path", ""), i.get("message", ""))
+              for it in data.get("items", []) for i in it.get("issues", [])}
+    return p.returncode == 0, issues, raw
+
+
+def base_snapshot(prof: Profile, base: str) -> tempfile.TemporaryDirectory | None:
+    """기준 커밋의 openspec 폴더를 임시 폴더에 푼다 (래칫: 기준에도 있던 문제는 이 PR 탓이 아니다)."""
+    try:
+        mb = merge_base(prof.root, base)
+    except UsageError:
+        return None
+    p = subprocess.run(["git", "archive", "--format=tar", mb, prof.openspec_rel], cwd=str(prof.root), capture_output=True)
+    if p.returncode != 0:
+        return None
+    tmp = tempfile.TemporaryDirectory(prefix="specloop-base-")
+    import io
+    with tarfile.open(fileobj=io.BytesIO(p.stdout)) as tf:
+        tf.extractall(tmp.name, filter="data") if hasattr(tarfile, "data_filter") else tf.extractall(tmp.name)
+    return tmp
+
+
+def g1_validate(prof: Profile, targets: list[list[str]], base: str) -> tuple[list[str], list[str]]:
+    """G1 strict validate. 래칫(기본): 기준에서도 같은 대상을 검사해 새로 생긴 문제만 실패로 친다."""
+    errs, notes, snap = [], [], None
+    try:
+        for tg in targets:
+            ok, now, raw = validate_issues(prof.spec_home, tg)
+            if ok:
+                continue
+            label = f"G1 openspec validate {' '.join(tg)} --strict"
+            if now is None or not prof.validate_ratchet or tg == ["--all"]:
+                errs.append(f"{label} 실패:\n" + raw[-1500:])
+                continue
+            if snap is None:
+                snap = base_snapshot(prof, base) or False
+            old: set = set()
+            if snap and (Path(snap.name) / prof.openspec_rel).is_dir():
+                _, o, _ = validate_issues(Path(snap.name), tg)
+                old = o or set()
+            new = sorted(now - old)
+            kept = len(now & old)
+            if new:
+                errs.append(f"{label} 새 문제 {len(new)}개" + (f" (기준에도 있던 문제 {kept}개는 제외)" if kept else "") + ":\n"
+                            + "\n".join(f"    {lv} {path}: {msg[:200]}" for lv, path, msg in new[:10]))
+            elif kept:
+                notes.append(f"{label} — 기준({base})에도 있던 문제 {kept}개뿐이라 통과 (래칫)")
+    finally:
+        if snap:
+            snap.cleanup()
+    return errs, notes
+
+
+def test_ids_changed(prof: Profile, base: str, files: list[str], by: str) -> set[str]:
+    """이번 diff 의 테스트에 적힌 Scenario ID. line: 더하거나 고친 줄만 (기본) · file: 바뀐 파일 전체."""
+    tests = [f for f in files if match_any(f, prof.test_globs()) and (prof.root / f).is_file()]
+    if not tests:
+        return set()
+    if by == "file":
+        return {i for f in tests for i in scn_ids(prof, read_text(prof.root / f) or "")}
+    ids: set[str] = set()
+    tracked = set(git(prof.root, "ls-files", "--", *tests, check=False).split("\n"))
+    diff = git(prof.root, "diff", "-U0", merge_base(prof.root, base), "--", *[f for f in tests if f in tracked], check=False)
+    for line in diff.split("\n"):
+        if line.startswith("+") and not line.startswith("+++"):
+            ids |= scn_ids(prof, line)
+    for f in tests:
+        if f not in tracked:                         # 새 파일(추적 전)은 전체가 더한 줄
+            ids |= scn_ids(prof, read_text(prof.root / f) or "")
+    return ids
+
+
+def changes_from_tests(prof: Profile, ids: set[str], known: set[str]) -> list[str]:
+    """Scenario ID → 그 ID 를 가진 진행 중 change. 스펙은 안 고치고 코드·시험만 고친 바퀴 찾기."""
+    if not ids or not prof.changes.is_dir():
+        return []
+    out = []
+    for d in sorted(x for x in prof.changes.iterdir() if x.is_dir() and x.name != "archive"):
+        if d.name in known:
+            continue
+        mine = {s["id"] for s in change_scenarios(prof, d) if s["id"]}
+        if prof.scn_source != "spec":
+            mine |= cited_ids(prof, d)
+        if mine & ids:
+            out.append(d.name)
+    return out
 
 
 def cmd_check(prof: Profile, a) -> int:
     stage = a.stage
     base = a.base or prof.base
     files = changed_files(prof.root, base)
-    cid = resolve_change(prof, a.change, files)
+    given = [c.strip() for c in (a.change or "").split(",") if c.strip()]
+    cids = [resolve_change(prof, c, files) for c in given] if given else [resolve_change(prof, None, files)]
+    cids = [c for c in cids if c]
+    cid = ",".join(cids) or None
     errors: list[str] = []
     warns: list[str] = []
     soft = errors if stage == "merge" else warns
@@ -1116,16 +1909,21 @@ def cmd_check(prof: Profile, a) -> int:
             m = re.match(rf"^{re.escape(osp)}changes/([^/]+)/", f)
             if m and m[1] != "archive" and (prof.changes / m[1]).exists():
                 active.add(m[1])
-        for c in sorted(active):
-            g1.append(f"변경 '{c}' 가 아카이브되지 않았다 (openspec archive {c} --yes)")
-        touched_delta = any(re.match(rf"^{re.escape(osp)}changes/.+/specs/", f) for f in files)
-        touched_base = any(f.startswith(osp + "specs/") for f in files)
-        if touched_delta and not touched_base and not active:
-            g1.append("스펙 변경분이 있는데 기준본 openspec/specs/ 변경이 없다")
+        if prof.archive == "same_pr":   # after_merge: 머지·QA 뒤 따로 아카이브 (status 가 오래된 것을 알린다)
+            for c in sorted(active):
+                g1.append(f"변경 '{c}' 가 아카이브되지 않았다 (openspec archive {c} --yes)")
+            touched_delta = any(re.match(rf"^{re.escape(osp)}changes/.+/specs/", f) for f in files)
+            touched_base = any(f.startswith(osp + "specs/") for f in files)
+            if touched_delta and not touched_base and not active:
+                g1.append("스펙 변경분이 있는데 기준본 openspec/specs/ 변경이 없다")
         if not a.no_openspec:
-            p = run(["openspec", "validate", "--all", "--strict", "--no-interactive"], prof.spec_home, check=False, shell=True)
-            if p.returncode != 0:
-                errors.append("G1 openspec validate --strict 실패:\n" + (p.stdout + p.stderr).strip()[-1500:])
+            if prof.validate == "all":
+                targets = [["--all"]]
+            else:   # 이번 diff 가 건드린 것만 — 남의 change 오류로 내 PR 이 막히지 않게
+                caps = sorted({m[1] for f in files if (m := re.match(rf"^{re.escape(osp)}specs/([^/]+)/", f))
+                               and (prof.openspec / "specs" / m[1]).is_dir()})
+                targets = [[c, "--type", "change"] for c in sorted(active)] + [[c, "--type", "spec"] for c in caps]
+            g1e, g1n = g1_validate(prof, targets, base); errors += g1e; warns += g1n
     soft.extend(f"G1 {x}" for x in g1)
 
     # G2 스펙 없는 동작 변경
@@ -1138,46 +1936,110 @@ def cmd_check(prof: Profile, a) -> int:
             errors.append("G2 동작 파일이 바뀌었는데 스펙·테스트·스펙 lock 변경이 없다:\n    " + "\n    ".join(beh[:20]))
 
     # G3 시나리오 실행
-    rows, count = [], {"pass": 0, "fail": 0, "unrun": 0, "missing": 0, "cases": 0}
-    if cid is None:
-        warns.append("G3 바퀴를 정하지 못했다 — --change <id> (이번 diff 가 건드린 바퀴가 둘 이상이거나 없음)")
-    elif change_dir(prof, cid)[0] is None:
-        errors.append(f"G3 change 가 없다: {cid}")
-    else:
-        rows, count, problems = tc_matrix(prof, cid, a.results)
-        errors += [f"G3 {p}" for p in problems]
-        for r in rows:
+    rows: list[dict] = []
+    count = {"pass": 0, "fail": 0, "unrun": 0, "missing": 0, "cases": 0, "human": 0}
+    no_test: list[tuple[str, str]] = []          # (Scenario ID, 표면) — ID 0 표면 탓인지 결과 줄에서 가른다
+    warns += [f"프로필: {w}" for w in prof.warnings]
+    guess = changes_from_tests(prof, test_ids_changed(prof, base, files, a.guess), set(cids))
+    if guess:
+        by = "바뀐 테스트 줄" if a.guess == "line" else "바뀐 테스트 파일"
+        warns.append(f"{by}의 Scenario ID 로 추정한 change {len(guess)}개 — 이번 브랜치가 고친 바퀴면 --change 에 넣는다:\n"
+                     f"    --change {','.join(cids + guess)}")
+    if not cids:
+        warns.append("G3 바퀴를 정하지 못했다 — --change <id> 또는 여러 바퀴면 --change a,b,c"
+                     " (이번 diff 가 건드린 바퀴가 둘 이상이거나 없음)")
+    for c in [c for c in cids if change_dir(prof, c)[0] is None]:
+        errors.append(f"G3 change 가 없다: {c}")
+    for c in [c for c in cids if change_dir(prof, c)[0] is not None]:
+        crows, ccount, problems = tc_matrix(prof, c, a.results)
+        tag = f"G3 [{c}]" if len(cids) > 1 else "G3"
+        for k, v in ccount.items():
+            if isinstance(v, int):
+                count[k] = count.get(k, 0) + v if k != "cases" else max(count.get(k, 0), v)
+        rows += crows
+        errors += [f"{tag} {p}" for p in problems]
+        doc_errs, doc_waits = tc_doc_gaps(crows)
+        errors += [f"{tag} {e}" for e in doc_errs]
+        soft += [f"{tag} {w}" for w in doc_waits]
+        for r in crows:
             res = r["result"]
-            if res == "테스트 없음":
-                errors.append(f"G3 {r['id']} 를 적은 테스트가 없다")
+            if res.startswith("테스트 없음"):
+                errors.append(f"{tag} {r['id']} 를 적은 테스트가 없다" + res[len("테스트 없음"):])
+                no_test.append((r["id"], r.get("surface", "")))
             elif res == "실패":
-                errors.append(f"G3 {r['id']} 실패")
+                errors.append(f"{tag} {r['id']} 실패")
             elif res == "skip":
-                errors.append(f"G3 {r['id']} skip 만 있다")
+                errors.append(f"{tag} {r['id']} skip 만 있다")
             elif res == "미실행":
-                errors.append(f"G3 {r['id']} 실행 결과에 없다 ({', '.join(r['tests'])})")
+                errors.append(f"{tag} {r['id']} 실행 결과에 없다 ({', '.join(r['tests'])})")
             elif res == "수동 실패":
-                errors.append(f"G3 {r['id']} 수동 확인 실패 (loop.md 「수동 확인」)")
+                errors.append(f"{tag} {r['id']} 수동 확인 실패 (loop.md 「수동 확인」)")
             elif res in ("수동 대기", "수동 막힘"):
-                soft.append(f"G3 {r['id']} {res} (loop.md 「수동 확인」)")
-        if any(r["result"] == "결과 없음" for r in rows):
-            msg = "G3 테스트 결과 파일이 없다 — 자동 Scenario 는 미실행으로 센다 (--results 로 지정)"
-            (errors if stage == "merge" and prof.strength == "full" else warns).append(msg)
+                soft.append(f"{tag} {r['id']} {res} (loop.md 「수동 확인」)")
+    if any(r["result"] == "결과 없음" for r in rows):
+        msg = "G3 테스트 결과 파일이 없다 — 자동 Scenario 는 미실행으로 센다 (--results 로 지정)"
+        (errors if stage == "merge" and prof.strength == "full" else warns).append(msg)
 
-    a_err, a_warn, st = asm_report(prof, cid, stage) if cid else ([], [], {"pending": 0})
-    errors += [f"ASM {x}" for x in a_err]
-    warns += [f"ASM {x}" for x in a_warn]
+    st = {"pending": 0}
+    for c in cids:
+        a_err, a_warn, cst = asm_report(prof, c, stage)
+        errors += [f"ASM {x}" for x in a_err]
+        warns += [f"ASM {x}" for x in a_warn]
+        st["pending"] += cst["pending"]
 
     print(f"[specloop check] {prof.name} · {cid or '(바퀴 없음)'} · 단계 {stage} · 기준 {base} · 바뀐 파일 {len(files)}")
     print("| 연결 누락 | 실행 (통과 / 실패 / 미실행) | 사람 승인 |")
-    print(f"| {count['missing']} | {count['pass']} / {count['fail']} / {count['unrun']} | 미승인 가정 {st['pending']} |")
-    print(f"Scenario {len(rows)}개 · 동작 파일 변경 {len(beh)} · 결과 testcase {count['cases']}")
+    print(f"| {count['missing']} | {count['pass']} / {count['fail']} / {count['unrun']} | 미승인 가정 {st['pending']}"
+          + (f" · 테스트 없이 사람 확인 {count['human']}" if count.get("human") else "") + " |")
+    print(f"Scenario {len(rows)}개 · 동작 파일 변경 {len(beh)} · 결과 testcase {count['cases']}"
+          + (f" · 합치거나 없앤 기획 Scenario {count['merged']} 뺌" if count.get("merged") else ""))
+    if audit_note(prof):
+        print(audit_note(prof))
     for w in warns:
         print(f"주의: {w}")
     for e in errors:
         print(f"실패: {e}")
-    print("결과: " + ("실패" if errors else "통과"))
+    print("결과: " + ("실패" if errors else "통과") + dead_surface_note(prof, errors, no_test))
     return 1 if errors else 0
+
+
+def surface_hint(prof: Profile, sid: str) -> set[str]:
+    """loop.md 「표면」 칸이 없을 때: 프로필 [[surfaces]] scenario_hint(정규식 목록)로 Scenario 의 표면 추정."""
+    out = set()
+    for s in prof.surfaces:
+        hints = s.get("scenario_hint", [])
+        if isinstance(hints, str):
+            hints = [hints]
+        if any(re.search(h, sid) for h in hints):
+            out.add(s.get("name", "?"))
+    return out
+
+
+def dead_surface_note(prof: Profile, errors: list[str], no_test: list[tuple[str, str]]) -> str:
+    """실패 중 「Scenario ID 를 적은 테스트가 0 인 표면」 탓인 것을 가른다. 통과로 바꾸지는 않는다 — 빈칸은 빈칸."""
+    if not errors or not no_test:
+        return ""
+    dead = {n for n, (nf, ni) in surface_id_tests(prof).items() if not ni}
+    if not dead:
+        return ""
+    hit: set[str] = set()
+    n = guessed = 0
+    for sid, surf in no_test:
+        names = {x for x in re.split(r"[,/\s]+", surf) if x}
+        hinted = not names
+        if hinted:
+            names = surface_hint(prof, sid)
+        if names and names <= dead:
+            n += 1
+            guessed += hinted
+            hit |= names
+    if not n:
+        return ""
+    where = f"ID 0 표면({', '.join(sorted(hit))})"
+    est = f" (그중 {guessed}개는 표면을 scenario_hint 로 추정)" if guessed else ""
+    if n == len(errors):
+        return f" — 실패 {n}개 모두 {where} 것{est}: 이번 표면 일은 끝났고, 남은 건 그 표면을 Scenario ID 로 잇는 일"
+    return f" — 실패 {len(errors)}개 중 {n}개는 {where} 것{est}"
 
 
 def render_block(prof: Profile, pid: str, reqs: list[dict]) -> str:
@@ -1249,7 +2111,7 @@ def build_index(prof: Profile) -> dict:
     for f in (f for f in all_files(prof.root) if match_any(f, prof.test_globs())):
         t = read_text(prof.root / f) or ""
         for n, line in enumerate(t.split("\n"), 1):
-            for sid in set(prof.re_scn.findall(line)):
+            for sid in scn_ids(prof, line):
                 nodes.setdefault(sid, {"kind": "scenario", "at": None})
                 edges.append({"from": sid, "to": f"TEST:{f}", "kind": "테스트", "at": f"{f}:{n}"})
                 nodes[f"TEST:{f}"] = {"kind": "test"}
@@ -1258,6 +2120,163 @@ def build_index(prof: Profile) -> dict:
         edges.append({"from": x["id"], "to": f"FILE:{x['file']}", "kind": "가정", "at": f"{x['file']}:{x['line']}"})
     rev = git(prof.root, "rev-parse", "--short", "HEAD", check=False).strip()
     return {"revision": rev, "generated": dt.datetime.now().isoformat(timespec="seconds"), "nodes": nodes, "edges": edges}
+
+
+BASELINE = "trace-baseline.json"
+PLAN_GROUPS = ("change·스펙도 테스트도 없음", "스펙에는 있고 테스트 없음", "테스트만 있고 스펙에 없음")
+MERGED_GROUP = "합치거나 없앤 Scenario (빈칸 아님)"
+
+
+def load_baseline(prof: Profile) -> dict | None:
+    p = prof.root / ".specloop" / BASELINE
+    if not p.exists():
+        return None
+    try:
+        return json.loads(read_text(p) or "{}")
+    except json.JSONDecodeError:
+        raise UsageError(f"{p} 형식 오류 — trace baseline 으로 다시 만든다")
+
+
+def split_base(base: dict | None, name: str, ids: list[str]) -> tuple[list[str], int]:
+    """(기준선 이후 새로 생긴 것, 기준선부터 있던 수). 기준선이 없으면 전부 새 것."""
+    if base is None:
+        return ids, 0
+    old = set(base.get("groups", {}).get(name, []))
+    new = [i for i in ids if i not in old]
+    return new, len(ids) - len(new)
+
+
+def group_head(base: dict | None, name: str, total: int, new: int, old: int) -> str:
+    if base is None:
+        return f"{name} {total}"
+    return f"{name} {total} (기준선 이후 새 것 {new} · 기준선부터 있던 것 {old})"
+
+
+def orphan_groups(nodes: dict, edges: list[dict]) -> dict[str, list[str]]:
+    has_plan = {e["to"] for e in edges if e["kind"] == "근거"}
+    has_test = {e["from"] for e in edges if e["kind"] == "테스트"}
+    in_spec = {e["to"] for e in edges if e["kind"] == "시나리오"}
+    return {
+        "근거(기획 ID) 없는 Requirement": [k for k, v in nodes.items() if v["kind"] == "requirement" and k not in has_plan],
+        "ID 없는 Scenario": sorted(k for k in in_spec if k.startswith("SCN?:")),
+        "테스트 없는 Scenario": sorted(k for k in in_spec if k not in has_test and not k.startswith("SCN?:")),
+        "스펙에 없는 Scenario ID를 적은 테스트": sorted({e["from"] for e in edges if e["kind"] == "테스트"} - in_spec),
+    }
+
+
+def plan_gap_groups(prof: Profile, edges: list[dict], only: str = "") -> tuple[dict, set, set, dict[str, list[dict]]]:
+    """기획 문서의 Scenario 중 어떤 change·스펙에도, 어떤 테스트에도 걸리지 않은 것 — 아무도 맡지 않은 기획."""
+    if not prof.plan_root:
+        raise UsageError("[plan] root 가 없다 — 기획 문서가 있어야 plan-gaps 를 본다")
+    plan = {k: v for k, v in plan_scenarios(prof).items()
+            if not only or k.startswith(only) or only in v["file"].relative_to(prof.plan_root).as_posix()}
+    in_spec: set[str] = set()
+    for f in prof.openspec.rglob("*.md") if prof.openspec.is_dir() else []:
+        if f.name not in (TC, REVIEW):
+            in_spec |= scn_ids(prof, read_text(f) or "")
+    tested = {e["from"] for e in edges if e["kind"] == "테스트"}
+    groups: dict[str, list[dict]] = {g: [] for g in PLAN_GROUPS}
+    if prof.re_merged:
+        groups[MERGED_GROUP] = []
+    for sid, s in sorted(plan.items(), key=lambda kv: (str(kv[1]["file"]), kv[1]["line"])):
+        sp, te = sid in in_spec, sid in tested
+        if s.get("merged"):
+            groups[MERGED_GROUP].append(s)
+        elif not (sp and te):
+            groups[PLAN_GROUPS[1] if sp else PLAN_GROUPS[2] if te else PLAN_GROUPS[0]].append(s)
+    return plan, in_spec, tested, groups
+
+
+def trace_plan_gaps(prof: Profile, edges: list[dict], only: str = "", show_all: bool = False) -> int:
+    plan, in_spec, tested, groups = plan_gap_groups(prof, edges, only)
+    if not plan:
+        print("기획 문서에서 Scenario 를 못 찾았다 ([plan] globs·scenario_keywords, [ids] scenario 확인)")
+        return 0
+    base = load_baseline(prof)
+    print(f"기획 Scenario {len(plan)} · 스펙에 걸림 {sum(1 for k in plan if k in in_spec)}"
+          f" · 테스트에 걸림 {sum(1 for k in plan if k in tested)}")
+    for name, items in groups.items():
+        new, old = split_base(base, name, [s["id"] for s in items])
+        print(f"\n{group_head(base, name, len(items), len(new), old)}")
+        keep = set(new) if base is not None and not show_all else {s["id"] for s in items}
+        last = None
+        for s in items:
+            if s["id"] not in keep:
+                continue
+            f = s["file"].relative_to(prof.plan_root).as_posix()
+            if f != last:
+                print(f"  {f}")
+                last = f
+            print(f"    {s['id']}  {s['title'].replace(s['id'], '').strip()}  :{s['line']}"
+                  + (f"  — {s['merged']}" if s.get("merged") else ""))
+    return 0
+
+
+def trace_baseline(prof: Profile, idx: dict) -> int:
+    """지금의 고아·빈칸을 기준선으로 적는다. 이후 orphans·plan-gaps 는 기준선 이후 새로 생긴 것만 나열한다."""
+    groups = orphan_groups(idx["nodes"], idx["edges"])
+    if prof.plan_root and plan_scenarios(prof):
+        _, _, _, pg = plan_gap_groups(prof, idx["edges"])
+        groups.update({k: [s["id"] for s in v] for k, v in pg.items()})
+    data = {"created": dt.date.today().isoformat(), "revision": idx["revision"],
+            "note": "specloop trace baseline — 도입 시점의 빚. 커밋해서 팀이 같이 쓴다. 다시 만들면 빚이 지워진다.",
+            "groups": groups}
+    out = prof.root / ".specloop" / BASELINE
+    write_utf8(out, json.dumps(data, ensure_ascii=False, indent=1) + "\n")
+    print(f"기준선: {out} · 리비전 {idx['revision']}")
+    for k, v in groups.items():
+        print(f"  {k} {len(v)}")
+    return 0
+
+
+def trace_id_candidates(prof: Profile, only: str = "") -> int:
+    """Scenario ID 가 없는 테스트 파일마다, git 기록에서 같은 커밋에 함께 바뀐 change 와 그 Scenario 를 후보로.
+
+    이름 문자열은 맞추지 않는다(틀린 연결을 만든다). 확정은 사람: 맞는 ID 를 테스트 이름·주석에 적는다.
+    """
+    tests = [f for f in all_files(prof.root) if match_any(f, prof.test_globs()) and f.startswith(only)]
+    bare = {f for f in tests if not prof.re_scn.search(read_text(prof.root / f) or "")}
+    osp = re.escape(prof.openspec_rel.rstrip("/"))
+    chg_re = re.compile(rf"^{osp}/changes/(?:archive/\d{{4}}-\d{{2}}-\d{{2}}-)?([^/]+)/")
+    log = git(prof.root, "log", "-n", "3000", "--name-only", "--format=@@%H", check=False)
+    counter: dict[str, dict[str, int]] = {}
+    for commit in log.split("@@")[1:]:
+        names = [x for x in commit.split("\n")[1:] if x]
+        chg = {m[1] for x in names if (m := chg_re.match(x)) and m[1] != "archive"}
+        if not chg:
+            continue
+        for f in names:
+            if f in bare:
+                for c in chg:
+                    counter.setdefault(f, {}).setdefault(c, 0)
+                    counter[f][c] += 1
+    plan = plan_scenarios(prof) if prof.scn_source != "spec" else {}
+    print(f"Scenario ID 없는 테스트 파일 {len(bare)} / {len(tests)} · git 기록으로 후보가 있는 것 {len(counter)}")
+    print("확정은 사람이 한다: 맞는 Scenario ID 를 테스트 이름이나 주석에 적는다. 후보가 틀렸으면 적지 않는다.")
+    for f in sorted(counter):
+        print(f"\n{f}")
+        for c, n in sorted(counter[f].items(), key=lambda kv: -kv[1])[:3]:
+            d, _ = change_dir(prof, c)
+            scns = [(s["id"], s["title"]) for s in change_scenarios(prof, d) if s["id"]] if d else []
+            if d and plan:
+                scns += [(i, plan[i]["title"]) for i in sorted(cited_ids(prof, d)) if i in plan and i not in dict(scns)]
+            note = ""
+            if d and plan and not scns:     # Scenario ID 대신 기획 문서 ID 만 적은 change → 가장 많이 적은 문서 둘의 Scenario
+                cnt: dict[str, int] = {}
+                for f in d.rglob("*.md"):
+                    if f.name not in (TC, REVIEW):
+                        for m in prof.re_plan.finditer(read_text(f) or ""):
+                            cnt[m.group(0)] = cnt.get(m.group(0), 0) + 1
+                docs = [k for k, _ in sorted(cnt.items(), key=lambda kv: -kv[1])[:2]]
+                scns = [(i, s["title"]) for i, s in sorted(plan.items())
+                        if any(i.startswith(doc) or doc in s["file"].name for doc in docs)]
+                note = f" — Scenario ID 대신 기획 문서 {', '.join(docs)} 를 적었다: 그 문서의 Scenario" if docs else ""
+            print(f"  {c} (같은 커밋 {n}번){'' if d else ' — change 폴더 없음'}{note}")
+            for sid, title in scns[:8]:
+                print(f"    {sid}  {title.replace(sid, '').strip()}")
+            if len(scns) > 8:
+                print(f"    … {len(scns) - 8}개 더")
+    return 0
 
 
 def cmd_trace(prof: Profile, a) -> int:
@@ -1271,25 +2290,27 @@ def cmd_trace(prof: Profile, a) -> int:
         kinds[v["kind"]] = kinds.get(v["kind"], 0) + 1
     print(f"색인: {out} · 리비전 {idx['revision']} · " + " · ".join(f"{k} {v}" for k, v in sorted(kinds.items())) + f" · 연결 {len(edges)}")
     q = a.query or "orphans"
+    if q == "baseline":
+        return trace_baseline(prof, idx)
+    if q == "id-candidates":
+        return trace_id_candidates(prof, a.id or "")
     if q == "orphans":
-        has_plan = {e["to"] for e in edges if e["kind"] == "근거"}
-        has_test = {e["from"] for e in edges if e["kind"] == "테스트"}
+        base = load_baseline(prof)
+        if base:
+            print(f"기준선: {base.get('created')} · 리비전 {base.get('revision')} — 그 뒤 새로 생긴 것만 나열 (--all 이면 전부)")
+        groups = orphan_groups(nodes, edges)
         in_spec = {e["to"] for e in edges if e["kind"] == "시나리오"}
-        no_plan = [k for k, v in nodes.items() if v["kind"] == "requirement" and k not in has_plan]
-        no_test = [k for k in in_spec if k not in has_test]
-        no_id = [k for k in in_spec if k.startswith("SCN?:")]
-        dangling = sorted({e["from"] for e in edges if e["kind"] == "테스트"} - in_spec)
-        print(f"\n근거(기획 ID) 없는 Requirement {len(no_plan)}")
-        for k in no_plan: print(f"  {k}  {nodes[k]['at']}")
-        print(f"ID 없는 Scenario {len(no_id)}")
-        for k in no_id: print(f"  {k}  {nodes[k]['at']}")
-        print(f"테스트 없는 Scenario {len(no_test) - len(no_id)}" + (" (멀티레포: 이 저장소 테스트만 봄)" if prof.layout == "multi" else ""))
-        for k in sorted(no_test):
-            if not k.startswith("SCN?:"): print(f"  {k}  {nodes[k]['at']}")
-        print(f"스펙에 없는 Scenario ID를 적은 테스트 {len(dangling)}")
-        for k in dangling:
-            for e in edges:
-                if e["from"] == k and e["kind"] == "테스트": print(f"  {k}  {e['at']}")
+        for name, ids in groups.items():
+            new, old = split_base(base, name, ids)
+            extra = " (멀티레포: 이 저장소 테스트만 봄)" if name == "테스트 없는 Scenario" and prof.layout == "multi" else ""
+            print(f"\n{group_head(base, name, len(ids), len(new), old)}{extra}")
+            for k in (ids if base is None or a.all else new):
+                if name == "스펙에 없는 Scenario ID를 적은 테스트":
+                    for e in edges:
+                        if e["from"] == k and e["kind"] == "테스트":
+                            print(f"  {k}  {e['at']}")
+                else:
+                    print(f"  {k}  {nodes[k]['at']}")
         last: dict[str, str] = {}
         for k in in_spec:
             m = re.match(r"^(.*?)(\d+)$", k)
@@ -1300,6 +2321,8 @@ def cmd_trace(prof: Profile, a) -> int:
         for area in sorted(last):
             print(f"  {last[area]}")
         return 0
+    if q == "plan-gaps":
+        return trace_plan_gaps(prof, edges, a.id or "", a.all)
     if q == "impact":
         if not a.id:
             raise UsageError("trace impact <ID>")
@@ -1313,13 +2336,34 @@ def cmd_trace(prof: Profile, a) -> int:
         if len(seen) == 1:
             print(f"{a.id} 에서 이어지는 것이 없다")
         return 0
-    raise UsageError("trace [orphans | impact <ID>]")
+    raise UsageError("trace [orphans | plan-gaps [접두] | baseline | id-candidates [경로] | impact <ID>] [--all]")
+
+
+def unlooped_note(prof: Profile, loops: list[Path]) -> str:
+    """loop.md 없는(바퀴가 아닌) 진행 중 change — 도입 초기 저장소에서 아카이브 안 된 것이 얼마나 쌓였나."""
+    if not prof.changes.is_dir():
+        return ""
+    names = {d.name for d in loops}
+    other = [d for d in prof.changes.iterdir() if d.is_dir() and d.name != "archive" and d.name not in names]
+    if not other:
+        return ""
+    ages = []
+    for d in other:
+        ct = git(prof.root, "log", "-1", "--format=%ct", "--", rel(prof, d), check=False).strip()
+        if ct.isdigit():
+            ages.append(((dt.datetime.now() - dt.datetime.fromtimestamp(int(ct))).days, d.name))
+    old = max(ages) if ages else None
+    return (f"바퀴가 아닌 진행 중 change {len(other)}개 (아카이브 안 됨"
+            + (f", 가장 오래 손 안 댄 것 {old[1]} {old[0]}일" if old else "") + ")")
 
 
 def cmd_status(prof: Profile, a) -> int:
     loops = active_loops(prof)
+    note = unlooped_note(prof, loops)
     if not loops:
         print("진행 중 바퀴 없음. OpenSpec change 를 만든 뒤 /specloop start <change-id>")
+        if note:
+            print(note)
         return 0
     print("| 바퀴(change) | 단계 | 시작 | 참조 | 가정(대기/전체) | Scenario | 다음 |")
     print("|---|---|---|---|---|---|---|")
@@ -1332,6 +2376,21 @@ def cmd_status(prof: Profile, a) -> int:
         nscn = len({s["id"] for s in change_scenarios(prof, d) if s["id"]})
         hf = " (핫픽스)" if field(t, "핫픽스").startswith("예") else ""
         print(f"| {d.name}{hf} | {stage} | {field(t, '시작')} | {field(t, '참조')} | {pend}/{len(asm)} | {nscn} | {nxt} |")
+    if note:
+        print("\n" + note)
+    if prof.archive == "after_merge":
+        late = []
+        for d in loops:
+            t = read_text(d / LOOP) or ""
+            if field(t, "단계") == "5-close":
+                start = parse_date(field(t, "시작"))
+                late.append((d.name, business_days_between(start, dt.date.today()) if start else -1))
+        if late:
+            old = max(late, key=lambda x: x[1])
+            print(f"\n닫혔지만 아카이브 안 된 바퀴 {len(late)} · 가장 오래된 것 {old[0]} (시작부터 영업일 {old[1]}일)")
+            for n, days in late:
+                if days > prof.archive_days:
+                    print(f"  주의: {n} 시작부터 영업일 {days}일 > archive_days {prof.archive_days} — QA 가 끝났으면 openspec archive {n} --yes")
     b = blockers(prof)
     if b:
         print("\n먼저 처리할 것:")
@@ -1353,6 +2412,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("stage"); p.add_argument("change"); p.add_argument("stage"); p.add_argument("--next")
     p.add_argument("--check", action="store_true", help="끝 조건만 확인하고 기록하지 않는다")
     p.add_argument("--force", action="store_true"); p.add_argument("--why"); p.add_argument("--results", nargs="*")
+    p.add_argument("--only-results", action="store_true", help="--results 만 읽는다 (기본: 프로필 results 에 더함)")
     p = sub.add_parser("hook"); p.add_argument("change"); p.add_argument("when")
     p.add_argument("--run", action="store_true", help="run 훅 실행 (이미 통과한 것은 건너뜀)")
     p.add_argument("--again", action="store_true", help="통과한 run 훅도 다시"); p.add_argument("--yes", action="store_true")
@@ -1360,16 +2420,28 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("grade"); p.add_argument("files", nargs="*"); p.add_argument("--base")
     p = sub.add_parser("asm"); p.add_argument("--change")
     p = sub.add_parser("tc"); p.add_argument("--change"); p.add_argument("--results", nargs="*")
+    p.add_argument("--only-results", action="store_true", help="--results 만 읽는다 (기본: 프로필 results 에 더함)")
     p.add_argument("--write", action="store_true")
-    p = sub.add_parser("check"); p.add_argument("--base"); p.add_argument("--change")
+    p.add_argument("--scaffold", action="store_true", help="TC 문서(tc/<ID>.feature)가 필요한데 없는 Scenario 에 뼈대")
+    p.add_argument("--stamp", nargs="+", metavar="ID", help="단계를 다시 맞춘 TC 문서에 지금 스펙 지문을 찍는다")
+    p.add_argument("--audit", type=int, nargs="?", const=10, metavar="N",
+                   help="연결된 (Scenario, 테스트) 쌍 N개(기본 10)를 뽑아 .specloop/tc-audit.md 에 판정 칸과 함께 적는다")
+    p.add_argument("--seed", type=int, help="--audit 표본을 다시 같게 뽑을 때")
+    p = sub.add_parser("check"); p.add_argument("--base")
+    p.add_argument("--change", help="바퀴 id. 여러 바퀴를 한 브랜치에서 고쳤으면 a,b,c")
+    p.add_argument("--guess", choices=["line", "file"], default="line",
+                   help="고친 바퀴 추정: 바뀐 테스트 줄의 ID(기본) | 바뀐 테스트 파일 전체의 ID")
     p.add_argument("--results", nargs="*"); p.add_argument("--stage", choices=["build", "merge"], default="merge")
+    p.add_argument("--only-results", action="store_true", help="--results 만 읽는다 (기본: 프로필 results 에 더함)")
     p.add_argument("--no-openspec", action="store_true", help="openspec validate 생략 (오프라인·테스트용)")
     p = sub.add_parser("render-plan"); p.add_argument("--write", action="store_true")
     p = sub.add_parser("trace"); p.add_argument("query", nargs="?"); p.add_argument("id", nargs="?")
+    p.add_argument("--all", action="store_true", help="기준선이 있어도 전부 나열")
     sub.add_parser("status")
     a = ap.parse_args(argv)
     try:
         prof = Profile(repo_root(Path.cwd()))
+        prof.only_results = bool(getattr(a, "only_results", False))
         return {
             "doctor": cmd_doctor, "new": cmd_new, "hotfix": cmd_hotfix, "stage": cmd_stage, "hook": cmd_hook,
             "grade": cmd_grade,

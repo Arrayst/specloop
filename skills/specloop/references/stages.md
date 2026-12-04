@@ -20,7 +20,7 @@
 3. `templates/profile.<layout>.toml`을 복사해 `.specloop/profile.toml`로. 실제 경로·명령으로 채운다. 모르는 칸은 비우고 TODO 주석.
 4. `[grades]`는 실제 파일로 확인한 glob만. 마이그레이션·보안·외부 연동 폴더를 찾아 `forbidden`에.
 5. 이슈 트래커를 쓴다고 하면 `[tracker]`를 켠다([integrations.md](integrations.md)). 안 쓰면 그대로 둔다.
-6. `openspec/`이 없으면 `openspec init`을 제안(실행은 승인 후).
+6. `openspec/`이 없으면 `openspec init`을 제안(실행은 승인 후). `.gitignore`에 `.specloop/results/` · `.specloop/trace-index.json` · `.specloop/profile.local.toml`을 넣자고 제안한다. PC마다 다른 경로(기획 저장소·결과 폴더)는 `profile.local.toml`로.
 7. `doctor` 통과 확인 → 사용자에게 프로필 전문을 보여 준다.
 8. 멀티레포면 스펙 집 저장소와 각 코드 저장소에 프로필이 따로 있어야 한다고 알린다.
 
@@ -35,7 +35,7 @@
 3. 기획에서 관련 FRD·POL·MSG를 찾아 loop.md 「근거」에. Requirement마다 `근거: <기획 ID>` 줄.
 4. Scenario 머리줄에 ID: `#### Scenario: SCN-<영역>-<번호> <이름>`. 번호는 `trace` 출력의 「영역별 마지막 Scenario 번호」 다음.
 5. **새 capability를 만드는 델타면 `## Purpose`를 델타 맨 위에 쓴다**(50자 이상). 없으면 archive 뒤 기준본이 placeholder Purpose가 되어 `validate --strict`가 실패한다.
-6. loop.md 「Scenario」 표에 ID · 표면 · 자동/수동.
+6. loop.md 「Scenario」 표에 ID · 표면 · 자동/수동 · 화면(화면 동작이 있으면 `예` → build에서 TC 문서를 쓴다).
 7. 스펙으로 옮기지 못한 문장 = 결정 필요. loop.md 「결정 필요」 표에 적고, 각 항목이 건드릴 파일로 `grade` 실행.
 8. **`forbidden` 등급 결정이 하나라도 있으면** 여기서 멈추고 A/B로 묻는다. 답을 받기 전엔 2단계로 가지 않는다.
 9. `openspec validate <id> --strict` 통과.
@@ -45,20 +45,22 @@
 ## 2. build — 구현 + TC 구축
 
 1. `tasks.md` 순서대로 구현. 표면별로 프로필 `build`·`test` 명령 사용. 끝낸 task는 `- [x]`로.
-2. **TC 구축:** `tc --change <id>`로 테스트 없는 Scenario와 그 WHEN/THEN을 본다. Scenario마다 테스트를 쓰고 이름이나 주석에 ID를 적는다.
+2. **TC 문서:** `tc --change <id> --scaffold` → 화면·수동 Scenario마다 `tc/<ID>.feature` 뼈대. 스펙 문장을 준비·조작·확인 단계로 구체화한다([core.md](core.md) 「TC 문서」). 스펙에 없는 기대값이 필요하면 `# 근거: 정책 필요`로 두고 review 질문으로.
+3. **TC 구축:** `tc --change <id>`로 테스트 없는 Scenario와 그 WHEN/THEN을 본다. Scenario마다 테스트를 쓰고 이름이나 주석에 ID를 적는다. TC 문서가 있으면 그 단계를 따라 쓴다.
    - JUnit `@DisplayName("SCN-AUTH-0003 로그인 5회 실패 시 잠금")`, vitest `it('SCN-AUTH-0003 로그인 5회 실패 시 잠금', …)`, pytest `def test_scn_auth_0003…` + docstring에 ID
-3. 정해지지 않은 것은 가정: 코드 `TODO(ASM-<id>-n): … | 되돌리기: …` + loop.md 가정 표 한 행.
-4. 내부 구현 선택(agent 등급)은 loop.md 「결정 로그」에 한 줄.
-5. 수시로 `asm --change <id>`. 상한 초과·금지 경로 가정이면 즉시 멈추고 review로 넘어간다.
-6. 테스트를 돌리고 `tc --change <id> --write` → `check --stage build --change <id>`.
+4. 정해지지 않은 것은 가정: 코드 `TODO(ASM-<id>-n): … | 되돌리기: …` + loop.md 가정 표 한 행.
+5. 내부 구현 선택(agent 등급)은 loop.md 「결정 로그」에 한 줄.
+6. 수시로 `asm --change <id>`. 상한 초과·금지 경로 가정이면 즉시 멈추고 review로 넘어간다.
+7. 테스트를 돌리고 `tc --change <id> --write` → `check --stage build --change <id>`.
 
-**끝 조건:** (검사) 자동 TC가 전부 통과(테스트 없음·실패·미실행·결과 없음 0, 수동은 대기 가능) · `asm` 위반 0. `check --stage build` 통과. → `stage <id> 2-build`
+**끝 조건:** (검사) 자동 TC가 전부 통과(테스트 없음·실패·미실행·결과 없음 0, 수동은 대기 가능) · 필요한 TC 문서가 다 있고 형식 오류·낡음 0(막힘은 대기 가능) · `asm` 위반 0. `check --stage build` 통과. → `stage <id> 2-build`
 
 ## 3. review — 보고하고 사람 답 받기
 
 1. 질문 전에 기획을 한 번 더 찾는다. 답이 있으면 질문 대신 인용으로 닫는다.
 2. `review.md` 채우기 (템플릿 그대로):
    - 「보고」: 무엇을 만들었나(사용자 눈에 보이는 말로), TC 숫자(`tc` 출력에서), 사람이 직접 확인해 볼 곳
+   - **표본 감사:** 「통과」는 ID 연결 + 실행 통과일 뿐이다. `tc --change <id> --audit [N]`으로 (Scenario, 테스트) 쌍을 뽑아 `.specloop/tc-audit.md`에 「그러면」 절과 테스트 단정 줄을 나란히 적고, 판정 칸(맞음 · 약함 · 틀린 연결 · 무의미)을 채운다. 약함·틀린 연결은 테스트를 고치거나 review 질문으로. 집계는 「보고」에 한 줄로.
    - 「질문」: 무엇을 정하나 · A / B (· C) · 추천과 근거 · 지금 가정 · 영향 Scenario · 등급
    - 「빠른 길 변경」, 「가정 요약」
 3. 사용자에게 review.md 경로와 질문 수를 알리고 **멈춘다.** 제시 시각을 loop.md 측정 표에.
@@ -75,12 +77,12 @@
    - 기획이 바뀌어야 함 → review.md 「스펙·기획 반영 제안」에 올리고 **승인받은 것만** 반영(기획 저장소가 따로면 그쪽 PR로)
 3. 승인된 가정의 `TODO(ASM-…)` 줄 삭제, 가정 표 상태 갱신.
 4. loop.md 「반영 기록」에 한 행씩: 받은 것 → 고친 곳.
-5. Scenario가 바뀌었으면 테스트도 바꾸고 테스트 실행 → `tc --change <id> --write`.
-6. 같은 브랜치에서 `openspec archive <id> --yes` → `openspec/specs/` 반영 확인. loop.md·review.md·tc.md도 같이 옮겨진다.
+5. Scenario가 바뀌었으면 TC 문서 단계를 다시 맞추고 `tc --change <id> --stamp <ID>`, 테스트도 바꾸고 실행 → `tc --change <id> --write`.
+6. 같은 브랜치에서 `openspec archive <id> --yes`(프로필 `archive = "after_merge"`면 건너뛰고 QA 뒤 따로) → `openspec/specs/` 반영 확인. loop.md·review.md·tc.md·`tc/`도 같이 옮겨진다.
 7. `check --change <id> --results <결과 glob>` (merge 기준). 실패하면 고치고 다시. 같은 관문이 3번 연속 실패하면 원인과 함께 보고하고 멈춘다.
 8. 쓸데없는 실패(검사가 틀린 경우)는 loop.md 측정 표에 적는다. 검사 스크립트는 고치지 않는다.
 
-**끝 조건:** (검사) 모든 질문에 답 · 「반영 기록」 행 수 ≥ 답·의견 수 · 「스펙·기획 반영 제안」 승인 칸이 다 참 · archive 됨 · 자동 TC 통과. `check` 통과. → `stage <id> 4-align`
+**끝 조건:** (검사) 모든 질문에 답 · 「반영 기록」 행 수 ≥ 답·의견 수 · 「스펙·기획 반영 제안」 승인 칸이 다 참 · archive 됨(`after_merge`면 빼고) · 자동 TC 통과. `check` 통과. → `stage <id> 4-align`
 
 ## 5. close — 닫기
 

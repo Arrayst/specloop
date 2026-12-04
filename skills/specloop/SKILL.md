@@ -20,7 +20,7 @@ description: OpenSpec change 하나를 구현→보고(review.md)→사람 답·
 
 ```bash
 SL="<이 스킬 폴더>/scripts/specloop.py"
-python -X utf8 "$SL" <명령> ...
+python -X utf8 "$SL" <명령> ...      # Windows 에서 python 이 안 잡히면 py -3.11
 ```
 
 ## 명령
@@ -29,18 +29,18 @@ python -X utf8 "$SL" <명령> ...
 |---|---|---|---|
 | `/specloop init` | 준비 | 저장소를 보고 `.specloop/profile.toml` 초안, `doctor`로 확인 | 프로필 초안을 보여 주고 승인 |
 | `/specloop start <change-id \| 요청>` | 1 | change가 없으면 OpenSpec propose로 만든다. 바퀴 기록 붙이기, Scenario ID·근거 정리, 결정 필요·등급 판정 | **가정 금지 등급 결정이 있으면 질문하고 멈춤** |
-| `/specloop build <id>` | 2 | 스펙대로 구현 + **Scenario마다 테스트(TC) 작성** + `tc --write` | 가정 상한 초과·금지 경로 가정 → 멈춤 |
+| `/specloop build <id>` | 2 | 스펙대로 구현 + 화면·수동 Scenario의 **TC 문서**(`tc/<ID>.feature`) + **Scenario마다 테스트** + `tc --write` | 가정 상한 초과·금지 경로 가정 → 멈춤 |
 | `/specloop review <id>` | 3 | `review.md`에 보고(무엇을 만들었나·TC 현황)와 질문을 쓰고 사람에게 제시 | **사람 답 대기** |
 | `/specloop align <id>` | 4 | review.md 답·의견을 코드·스펙·기획·테스트에 반영, 같은 브랜치에서 archive, `check` 통과 | 기획 변경은 미리보기 → 승인. 관문 3회 연속 실패면 보고하고 멈춤 |
 | `/specloop close <id>` | 5 | PR 본문, 기획 「현재 동작」 절 갱신, 배포·측정 기록 | 커밋·푸시·PR은 사용자 승인 후 |
 | `/specloop go <id \| 요청>` | 1→3 | start + build + review를 이어서 | 가정 금지 결정, review |
 | `/specloop resume [id]` | — | `loop.md`의 단계·다음을 읽고 거기서 이어 간다 | 그 단계의 멈추는 곳 |
 | `/specloop hotfix <id>` | — | 절차를 건너뛴 수정을 등록, 사후 정리 기한 기록 | — |
-| `/specloop tc [id]` | — | TC 표(`tc.md`) 다시 생성, 테스트 없는 Scenario 목록 | — |
+| `/specloop tc [id]` | — | TC 표(`tc.md`) 다시 생성, 테스트·TC 문서 없는 Scenario 목록. `--audit`이면 표본 감사 표 | — |
 | `/specloop check` | — | CI 관문 3개를 지금 브랜치에 실행 | — |
 | `/specloop hook <id> [단계]` | — | 그 단계의 실행 주체·훅 목록과 상태, `--run`으로 명령 훅 실행 | 승인 필요 훅 |
 | `/specloop status` | — | 진행 중 바퀴 보드(단계·다음 할 일), 만료 가정, 밀린 핫픽스 | — |
-| `/specloop trace [impact <ID>]` | — | `trace-index.json` 생성, 고아 목록·영향 질의 | — |
+| `/specloop trace [plan-gaps \| baseline \| id-candidates \| impact <ID>]` | — | `trace-index.json` 생성, 고아 목록·아무도 맡지 않은 기획 Scenario·도입 기준선·ID 없는 테스트의 후보·영향 질의 | — |
 
 인자 없이 `/specloop`만 오면 `status`를 보여 주고 다음 할 일을 제안한다.
 
@@ -58,12 +58,14 @@ specloop.py hook <change-id> <단계|before:단계|after:단계> [--run [--yes] 
 specloop.py hotfix <change-id> [--days N]   핫픽스 등록(사후 정리 기한)
 specloop.py grade [--base REF] [파일…]      바뀐 파일을 결정 등급으로 분류
 specloop.py asm [--change ID]               코드 속 TODO(ASM) ↔ loop.md 가정 표 대조
-specloop.py tc [--change ID] [--results GLOB…] [--write]
-                                            Scenario ↔ 테스트 ↔ 결과 표, tc.md 생성
+specloop.py tc [--change ID] [--results GLOB…] [--write] [--scaffold] [--stamp ID…] [--audit [N] [--seed S]]
+                                            Scenario ↔ TC 문서 ↔ 테스트 ↔ 결과 표, tc.md 생성
+                                            --scaffold TC 문서 뼈대 · --stamp 다시 맞춘 TC 문서에 스펙 지문
 specloop.py check [--base REF] [--change ID] [--results GLOB…] [--stage build|merge]
                                             CI 관문 3개(아카이브 누락 · 스펙 없는 동작 변경 · 시나리오 실행)
 specloop.py render-plan [--write]           기획 문서 <!-- SPEC:AUTO … --> 절을 스펙에서 다시 생성
-specloop.py trace [orphans | impact <ID>]   trace-index.json 생성·질의
+specloop.py trace [orphans | plan-gaps [접두] | baseline | id-candidates [경로] | impact <ID>] [--all]
+                                            trace-index.json 생성·질의
 specloop.py status                          바퀴 보드
 ```
 
@@ -73,8 +75,8 @@ specloop.py status                          바퀴 보드
 
 1. **경로 판정이 에이전트 판단을 이긴다.** 등급은 `grade` 결과를 따른다. 내가 「사소하다」고 봐도 가정 금지 경로면 가정 금지다.
 2. **가정은 바퀴당 3건까지**(프로필로 조정). 가정마다 「되돌리는 법」 한 줄. 못 적으면 사람 결정으로 올린다.
-3. **archive는 코드와 같은 브랜치·같은 PR에서.** 머지 뒤로 미루지 않는다.
-4. **TC = Scenario ID를 적은 테스트.** 별도 TC 문서를 손으로 만들지 않는다. `tc.md`는 `tc --write`가 생성한다.
+3. **archive는 코드와 같은 브랜치·같은 PR에서.** 머지 뒤로 미루지 않는다. (프로필 `[gates] archive = "after_merge"`인 팀만 머지·QA 뒤 따로)
+4. **TC는 스펙에서 나온다.** TC 문서(`tc/<ID>.feature`)는 스펙 Scenario를 단계로 구체화할 뿐 스펙에 없는 기대값을 만들지 않는다(필요하면 질문 → 스펙 먼저). 테스트에는 Scenario ID를 적는다. `tc.md`는 `tc --write`가 생성한다.
 5. **「100%」라고 보고하지 않는다.** 결과는 세 칸: 연결 누락 / 실행 통과·실패·미실행 / 사람 승인.
 6. **사람의 말은 review.md로 받는다.** 받은 것과 고친 곳을 loop.md 「반영 기록」에 남긴다.
 7. **커밋·푸시·PR·트래커 쓰기는 사용자 승인 후.** 미리보기를 먼저 보여 준다. 저장소 AGENTS.md가 더 엄격하면 그쪽을 따른다.

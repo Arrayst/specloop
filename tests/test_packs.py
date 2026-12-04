@@ -1,10 +1,9 @@
-"""팩 테스트: aiqe(summary.json → JUnit), qa-xlsx(export·병합·import).
+"""팩 테스트: qa-xlsx(export·병합·import·TC 문서 단계).
 
 qa-xlsx 는 openpyxl 이 있을 때만 돈다.
 """
 from __future__ import annotations
 
-import json
 import os
 import subprocess
 import sys
@@ -28,33 +27,6 @@ def run(repo: Repo, script: Path, *args: str) -> subprocess.CompletedProcess:
                           capture_output=True, text=True, encoding="utf-8", env=env)
 
 
-class AiqeTest(unittest.TestCase):
-    def test_summary_to_junit_feeds_tc(self):
-        r = Repo()
-        try:
-            r.change()
-            r.write("server/src/test/LockTest.java", 'a("SCN-AUTH-0001")\n')
-            r.write("qe/runs/add-login-lock/summary.json", json.dumps({
-                "schemaVersion": 1, "counts": {"PASS": 1, "FAIL": 1},
-                "scenarios": [
-                    {"id": "SCN-AUTH-0001", "title": "잠금", "status": "PASS", "report": "SCN-AUTH-0001/index.html"},
-                    {"id": "SCN-AUTH-0002", "title": "해제", "status": "FAIL", "reason": "버튼 없음",
-                     "report": "SCN-AUTH-0002/index.html"},
-                    {"id": "todo-1", "title": "ID 없음", "status": "BLOCKED"},
-                ]}, ensure_ascii=False))
-            res = run(r, PACKS / "aiqe" / "aiqe_junit.py", "qe/runs/add-login-lock",
-                      "--out", ".specloop/results/aiqe-add-login-lock.xml")
-            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-            self.assertIn("Scenario ID 없음: todo-1", res.stdout)
-
-            out = r.run("tc", "--change", "add-login-lock", "--write").stdout
-            self.assertIn("통과 1 · 실패 1", out)
-            tc = r.read("openspec/changes/add-login-lock/tc.md")
-            self.assertIn("qe/runs/add-login-lock/SCN-AUTH-0002/index.html", tc)
-        finally:
-            r.close()
-
-
 @unittest.skipIf(openpyxl is None, "openpyxl 없음")
 class QaXlsxTest(unittest.TestCase):
     def setUp(self):
@@ -62,10 +34,7 @@ class QaXlsxTest(unittest.TestCase):
         self.r.change()
         self.r.write("server/src/test/LockTest.java", 'a("SCN-AUTH-0001")\n')
         self.r.junit(("SCN-AUTH-0001", "pass"))
-        loop = "openspec/changes/add-login-lock/loop.md"
-        self.r.write(loop, self.r.read(loop).replace(
-            "| ID | 표면 | 자동/수동 | 메모 |\n|---|---|---|---|",
-            "| ID | 표면 | 자동/수동 | 메모 |\n|---|---|---|---|\n| SCN-AUTH-0002 | server | 수동 | |"))
+        self.r.scenario_row("| SCN-AUTH-0002 | server | 수동 | | |")
         self.qa = PACKS / "qa-xlsx" / "qa_xlsx.py"
 
     def tearDown(self):
@@ -121,6 +90,23 @@ class QaXlsxTest(unittest.TestCase):
         # 다시 가져와도 의견이 겹치지 않는다
         run(self.r, self.qa, "import", "qa.xlsx", "--change", "add-login-lock", "--write")
         self.assertEqual(self.r.read("openspec/changes/add-login-lock/review.md").count("QA F SCN-AUTH-0002"), 1)
+
+    def test_steps_from_tc_doc_only_when_fresh(self):
+        from test_specloop import FEATURE
+        feat = "openspec/changes/add-login-lock/tc/SCN-AUTH-0001.feature"
+        self.r.write(feat, FEATURE.format(stamp=""))
+        self.r.run("tc", "--change", "add-login-lock", "--stamp", "SCN-AUTH-0001")
+        run(self.r, self.qa, "export", "--out", "qa.xlsx", "--change", "add-login-lock")
+        row = self.sheet()["SCN-AUTH-0001"]
+        self.assertIn('잠기지 않은 계정 "lock01"이 있다', row["사전 조건"])
+        self.assertEqual(row["절차"], '"lock01"에 틀린 비밀번호를 5번 입력한다')
+        self.assertIn("로그인 버튼이 비활성이다", row["기대 결과"])
+
+        # 스펙이 바뀌어 TC 문서가 낡으면 스펙 문장으로 돌아간다 (스펙이 정본)
+        d = "openspec/changes/add-login-lock/specs/auth/spec.md"
+        self.r.write(d, self.r.read(d).replace("a user fails login 5 times", "a user fails login 3 times"))
+        run(self.r, self.qa, "export", "--out", "qa.xlsx", "--change", "add-login-lock")
+        self.assertEqual(self.sheet()["SCN-AUTH-0001"]["절차"], "a user fails login 3 times")
 
     def test_removed_scenario_kept_as_deleted(self):
         run(self.r, self.qa, "export", "--out", "qa.xlsx", "--change", "add-login-lock")

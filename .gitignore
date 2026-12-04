@@ -1,2 +1,6 @@
 __pycache__/
 *.pyc
+
+# 이 레포는 스킬 본체만. 여기서 specloop 를 시험 삼아 돌려도 프로젝트 설정·결과가 올라가지 않게
+.specloop/
+openspec/

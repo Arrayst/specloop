@@ -67,6 +67,21 @@ def gwt(body: list[str]) -> tuple[str, str, str]:
     return "\n".join(parts["GIVEN"]), steps, "\n".join(parts["THEN"])
 
 
+def feature_gwt(steps: list[dict]) -> tuple[str, str, str]:
+    """TC 문서 단계 → (사전 조건, 절차, 기대 결과). 스펙과 맞는(낡지 않은) TC 문서만 쓴다."""
+    by = {"준비": [], "조작": [], "확인": []}
+    for s in steps:
+        by[s["kind"]].append(s["text"])
+    when = by["조작"]
+    proc = "\n".join(f"{i}. {s}" for i, s in enumerate(when, 1)) if len(when) > 1 else "".join(when)
+    return "\n".join(by["준비"]), proc, "\n".join(by["확인"])
+
+
+def apply_feature(row: dict, tc: dict | None) -> None:
+    if tc and tc["state"] in ("정상", "막힘"):
+        row["사전 조건"], row["절차"], row["기대 결과"] = feature_gwt(tc["steps"])
+
+
 def spec_rows(prof: sl.Profile, files: list[Path], cid: str) -> dict[str, dict]:
     rows: dict[str, dict] = {}
     for f in files:
@@ -91,7 +106,12 @@ def collect(prof: sl.Profile, a) -> dict[str, dict]:
     if a.all:
         base = sorted((prof.openspec / "specs").rglob("spec.md")) if (prof.openspec / "specs").exists() else []
         rows = spec_rows(prof, base, "")
-        sl.link_tests(prof, rows, a.results or prof.result_globs())
+        feats = sl.latest_features(prof)
+        for sid, r in rows.items():
+            if sid in feats:
+                scn = {"id": sid, "title": f"{sid} {r['검증 항목']}", "body": r["body"]}
+                apply_feature(r, sl.parse_feature(sl.read_text(feats[sid]) or "", sid, scn))
+        sl.link_tests(prof, rows, sl.all_result_globs(prof, a.results))
         out.update(rows)
     cids = [a.change] if a.change else ([d.name for d in sl.active_loops(prof)] if a.all else [])
     if not cids and not a.all:
@@ -108,6 +128,7 @@ def collect(prof: sl.Profile, a) -> dict[str, dict]:
         for t in tc:
             if t["id"] in rows:
                 rows[t["id"]].update(kind=t["kind"], tests=t["tests"], evidence=t.get("evidence", []), result=t["result"])
+                apply_feature(rows[t["id"]], t.get("tc"))
         out.update(rows)
     for r in out.values():
         r["자동 결과"] = "-" if r["kind"] == "수동" else r.get("result", "")

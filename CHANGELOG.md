@@ -7,15 +7,51 @@
 본체는 작게(끝 조건 검사 + 훅), 무거운 것은 켜는 사람만 쓰는 **팩**으로.
 
 ### 추가
+- **test-prune** 스킬: 지키는 동작은 그대로 두고 전체 테스트 시간을 줄인다(시간 상위부터, 변이 검사로 확인). Scenario ID가 적힌 테스트는 지우지 않는다
 - `stage`가 **끝 조건을 검사**한다. 못 채우면 단계를 올리지 않는다. `--check`(확인만), `--force --why`(사람이 넘길 때, 결정 로그에 남음)
 - **훅** `[[hooks]]`: 단계 앞뒤(`before:`·`after:`)에 `run`(셸) · `do`(지시) · `skill`(스킬)을 꽂는다. `ask`(승인 후 실행), `must_pass`(통과해야 단계 끝). `hook` 명령으로 목록·실행·기록, loop.md 「훅 기록」
 - **단계 교체** `[stages.<단계>] use`: 단계를 내 스킬·문서로 실행. 끝 조건 검사는 그대로
-- **팩** `packs/<이름>/PACK.md`: `aiqe`(aiQE로 실제 화면 E2E + 증거), `qa-xlsx`(Scenario ↔ QA 체크리스트 xlsx, 사람 칸 보존, 수동 결과 가져오기)
+- **TC 문서** `openspec/changes/<id>/tc/<Scenario ID>.feature`: 화면·수동 Scenario를 준비·조작·확인(Given·When·Then) 단계로 구체화한 시나리오. 스펙에서 나오고 스펙을 넘지 못한다
+  - 확인 단계마다 근거(`# 근거: THEN n`·`화면`). `정책 필요`(스펙에 없는 기대값)는 관문 실패, 스펙의 THEN을 빠뜨려도 실패
+  - 원본 Scenario 지문 `@spec-<해시>`: 스펙이 바뀌면 「낡음」으로 관문 실패. `tc --stamp`로 다시 맞춘다
+  - `@막힘` + 이유: build·align은 대기, merge 관문은 실패. 스펙에 없는 Scenario의 TC 문서도 실패
+  - `tc --scaffold`(뼈대), loop.md 「Scenario」 표 `화면` 칸, `tc.md` 「TC 문서」 칸, archive 때 함께 옮겨짐
+- **팩** `packs/<이름>/PACK.md`: `qa-xlsx`(Scenario ↔ QA 체크리스트 xlsx, 사람 칸 보존, 수동 결과 가져오기. 사전 조건·절차·기대 결과는 낡지 않은 TC 문서에서)
 - `.specloop/results/**/*.xml`을 늘 결과로 읽는다. 테스트 파일에 ID가 없어도 결과 이름에 ID가 있으면 TC로 잇는다(E2E). `<property name="evidence">` → `tc.md` 「증거」 칸
 - 수동 확인 결과 `P`·`F`·`B`·`N/A`. `F`는 G3 실패
 
+- 프로필 덮어쓰기: `.specloop/profile.local.toml`(PC마다 다른 경로, 커밋 안 함), 환경 변수 `SPECLOOP_PLAN_ROOT`
+- Scenario 정본 위치 `[plan] scenario_source = spec | plan | both`, 기획 문서 Scenario 키워드 `scenario_keywords`(다른 언어 Gherkin), 태그 줄 `@ID`에서도 ID를 찾는다
+- 기획이 별도 git 저장소면 `[plan] ref`: 체크아웃 상태와 상관없이 정본 브랜치를 읽는다. `doctor`가 기획 체크아웃 HEAD를 보여 준다
+- `[gates] archive = same_pr | after_merge`(머지·QA 뒤 따로 아카이브하는 팀), `archive_days`. after_merge면 G1·align이 archive를 요구하지 않고 `status`가 닫혔는데 아카이브 안 된 바퀴를 알린다
+- `check --change a,b,c`: 한 브랜치가 여러 바퀴를 고칠 때(머지 뒤 QA 수정 묶음)
+- G1 래칫(`[gates] validate_ratchet`, 기본 켬): 기준 커밋에서도 같은 대상을 validate해 새로 생긴 오류·경고만 실패로. 기존 경고 때문에 설계 한 줄 고친 PR이 막히지 않는다
+- `status`가 바퀴가 아닌(loop.md 없는) 진행 중 change 수와 가장 오래 손 안 댄 것을 한 줄로
+- `check`가 바뀐 테스트의 Scenario ID로 이번 브랜치가 고친 change를 추정해 알린다(스펙은 안 고친 QA·버그 수정)
+- `doctor`·`tc`: 표면별 「Scenario ID를 적은 테스트 파일 수」, 0인 표면 경고(그 표면 Scenario가 전부 「테스트 없음」인 원인)
+- 결과 glob이 절대 경로(드라이브·UNC·`/`)면 저장소 밖에서도 읽는다(WSL·CI 산출물)
+- **표본 감사** `tc --audit [N] [--seed S]`: 연결된 (Scenario, 테스트) 쌍을 무작위로 뽑아 `.specloop/tc-audit.md`에 「그러면」 절 ↔ 테스트 단정 줄과 판정 칸(맞음 · 약함 · 틀린 연결 · 무의미). 판정은 사람·에이전트, `tc`·`check`가 집계해 「맞음이 아닌 비율」을 보여 준다. 다시 뽑아도 판정한 줄은 남는다
+- `[plan] step_keywords`: 다른 언어 Gherkin 단계 말(그러면·그리고 …). 「그리고」는 바로 앞 단계를 따른다. 기획 Scenario 본문은 코드 펜스(```) 앞에서 끝난다. 표본 감사·TC 문서가 기획 문서의 「그러면」을 읽는다(정본이 plan이면 기획 문서에서, both면 둘 다)
+- `[plan] merged_pattern`: 본문이 「…로 합쳤다」뿐인 기획 Scenario는 빈칸이 아니다. `plan-gaps`에 따로 묶고 TC 표에서 뺀다
+- `trace baseline`(`.specloop/trace-baseline.json`, 커밋): 도입 시점의 고아·빈칸을 기준선으로. 이후 `orphans`·`plan-gaps`는 새로 생긴 것만 나열(`--all`이면 전부)
+- `trace id-candidates [경로]`: ID 없는 테스트 파일마다 git 기록상 같은 커밋에 바뀐 change와 그 Scenario 후보(이름 맞추기 없음, 확정은 사람)
+- `check` 결과 줄이 실패 중 「Scenario ID를 적은 테스트가 0인 표면」 탓인 것을 가른다(「실패 7개 모두 ID 0 표면(mobile) 것」). 통과로 바꾸지는 않는다. loop.md 「표면」 칸이 없는 change는 `[[surfaces]] scenario_hint`(정규식 목록, 선택)로 표면을 추정한다
+- `check --guess line|file`: 고친 바퀴 추정을 바뀐 테스트 줄(기본)·파일 전체의 ID로. 복사용 `--change a,b,c` 줄
+- `trace plan-gaps [접두]`: 기획 Scenario 중 어떤 change·스펙·테스트에도 걸리지 않은 것
+- `[ids] scenario_required = false`: ID 없는 Scenario를 관문 실패 대신 한 줄 안내로
+- 「수동 확인」 표가 `○`·`×`·`범위 밖`, `ID`·`판정`·`캡처` 칸 이름도 읽는다. 증거가 `tc.md`에 들어간다. 테스트 없이 사람이 본 자동 Scenario는 「사람 확인」으로 따로 센다(테스트를 대신하지 않음)
+- `doctor`: Python 버전, 덮어쓰기, 모르는 키·표 안으로 잘못 들어간 최상위 키, 등급별 동작 파일 비율(절반 넘게 forbidden이면 경고)
+- `tc`: 결과 파일 수·시각(일부만 다시 돌려 덮인 것 가리기), 결과가 없으면 프로필 `test` 명령 안내
+
 ### 바뀜
+- G1 `openspec validate`가 이번 diff가 건드린 change·spec만 검사한다(남의 change 오류로 막히지 않게). 전체는 `[gates] validate = "all"`
+- ID 없는 Scenario 문제를 한 줄로 묶어 보여 준다
+- `--results`가 프로필 `results`를 대신하지 않고 더한다. 대신하려면 `--only-results`
 - `stage`가 끝 조건 미충족이면 종료 코드 1 (전에는 무조건 기록)
+- loop.md 「Scenario」 표에 `화면` 칸 (`| ID | 표면 | 자동/수동 | 화면 | 메모 |`). 칸이 없는 기존 표는 TC 문서를 요구하지 않는다(수동 제외)
+
+### 고침
+- 큰 저장소에서 `trace`·`asm`이 분 단위로 느리던 문제: 가정 찾기를 `git grep`으로 (큰 모노레포에서 117초 → 3초)
 
 ## 0.2.0 — 2026-12-03
 

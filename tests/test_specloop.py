@@ -108,6 +108,14 @@ class Repo:
         r = self.run("new", cid, "--title", "로그인 잠금", "--ref", "PROJ-1")
         assert r.returncode == 0, r.stdout + r.stderr
 
+    def scenario_row(self, row: str, cid: str = "add-login-lock") -> None:
+        """loop.md 「Scenario」 표에 한 행 (| ID | 표면 | 자동/수동 | 화면 | 메모 |)."""
+        p = f"openspec/changes/{cid}/loop.md"
+        head = "| ID | 표면 | 자동/수동 | 화면 | 메모 |\n|---|---|---|---|---|"
+        t = self.read(p)
+        assert head in t, "loop.md 「Scenario」 표 머리가 바뀌었다"
+        self.write(p, t.replace(head, head + "\n" + row, 1))
+
     def junit(self, *cases: tuple[str, str]) -> None:
         body = "".join(
             f'<testcase name="{n}" classname="LockTest">' + ("<failure/>" if s == "fail" else "") + "</testcase>"
@@ -229,8 +237,8 @@ class TcTest(unittest.TestCase):
         self.r.write("server/src/test/LockTest.java", 'a("SCN-AUTH-0001")\n')
         self.r.junit(("SCN-AUTH-0001", "pass"))
         p = "openspec/changes/add-login-lock/loop.md"
-        t = self.r.read(p).replace("| ID | 표면 | 자동/수동 | 메모 |\n|---|---|---|---|",
-                                   "| ID | 표면 | 자동/수동 | 메모 |\n|---|---|---|---|\n| SCN-AUTH-0002 | server | 수동 | |")
+        self.r.scenario_row("| SCN-AUTH-0002 | server | 수동 | | |")
+        t = self.r.read(p)
         t = t.replace("| Scenario | 확인 방법 | 결과 | 날짜·확인자 |\n|---|---|---|---|",
                       "| Scenario | 확인 방법 | 결과 | 날짜·확인자 |\n|---|---|---|---|\n| SCN-AUTH-0002 | 30분 대기 | F | |")
         self.r.write(p, t)
@@ -240,16 +248,16 @@ class TcTest(unittest.TestCase):
 
     def test_e2e_result_without_test_file_and_evidence(self):
         self.r.write("server/src/test/LockTest.java", 'a("SCN-AUTH-0001")\n')
-        self.r.write(".specloop/results/aiqe.xml",
+        self.r.write(".specloop/results/e2e.xml",
                      '<testsuite><testcase name="SCN-AUTH-0001 x" classname="LockTest"/>'
-                     '<testcase name="SCN-AUTH-0002 unlock" classname="aiqe"><properties>'
+                     '<testcase name="SCN-AUTH-0002 unlock" classname="e2e"><properties>'
                      '<property name="evidence" value="qe/runs/0002/report.html"/></properties></testcase></testsuite>')
         out = self.r.run("tc", "--change", "add-login-lock", "--write").stdout
         self.assertIn("통과 2", out)
         tc = self.r.read("openspec/changes/add-login-lock/tc.md")
         self.assertIn("증거", tc)
         self.assertIn("qe/runs/0002/report.html", tc)
-        self.assertIn("(결과) .specloop/results/aiqe.xml", tc)
+        self.assertIn("(결과) .specloop/results/e2e.xml", tc)
 
 
 HOOKS = textwrap.dedent("""\
@@ -279,6 +287,102 @@ HOOKS = textwrap.dedent("""\
     on = "before:close"
     run = "echo {ref}"
     """)
+
+
+FEATURE = textwrap.dedent("""\
+    # specloop TC 문서
+    @SCN-AUTH-0001 {stamp}
+    Feature: add-login-lock
+
+      Scenario: SCN-AUTH-0001 lock after five failures
+        # 스펙 WHEN: a user fails login 5 times
+        Given 잠기지 않은 계정 "lock01"이 있다
+        And 관리자 로그인 화면이 열려 있다
+        When "lock01"에 틀린 비밀번호를 5번 입력한다
+        # 근거: THEN 1
+        Then "계정이 잠겼습니다" 안내가 보인다
+        # 근거: 화면
+        And 로그인 버튼이 비활성이다
+    """)
+
+
+class TcDocTest(unittest.TestCase):
+    """TC 문서: 스펙 Scenario → 단계별 시나리오(.feature). 스펙이 정본이다."""
+
+    def setUp(self):
+        self.r = Repo()
+        self.r.change()
+        self.r.write("server/src/test/LockTest.java", 'a("SCN-AUTH-0001") b("SCN-AUTH-0002")\n')
+        self.r.junit(("SCN-AUTH-0001", "pass"), ("SCN-AUTH-0002", "pass"))
+        self.r.scenario_row("| SCN-AUTH-0001 | server | 자동 | 예 | |")
+        self.feat = "openspec/changes/add-login-lock/tc/SCN-AUTH-0001.feature"
+
+    def tearDown(self):
+        self.r.close()
+
+    def stage_check(self) -> subprocess.CompletedProcess:
+        return self.r.run("stage", "add-login-lock", "2-build", "--check")
+
+    def test_needed_doc_missing_then_scaffold(self):
+        res = self.stage_check()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("SCN-AUTH-0001 TC 문서 없음", res.stdout)
+
+        out = self.r.run("tc", "--change", "add-login-lock", "--scaffold").stdout
+        self.assertIn("뼈대: " + self.feat, out)
+        sk = self.r.read(self.feat)
+        self.assertRegex(sk, r"@SCN-AUTH-0001 @spec-[0-9a-f]{8}")
+        self.assertIn("# 스펙 THEN: the account is locked", sk)
+        res = self.stage_check()
+        self.assertEqual(res.returncode, 1)                      # 빈칸이 남은 뼈대는 통과하지 않는다
+        self.assertIn("빈칸이 남았다", res.stdout)
+        self.assertNotIn("SCN-AUTH-0002", self.r.read(self.feat))
+        self.assertFalse((self.r.root / "openspec/changes/add-login-lock/tc/SCN-AUTH-0002.feature").exists())
+
+    def test_filled_doc_passes_and_shows_in_tc(self):
+        self.r.write(self.feat, FEATURE.format(stamp="@spec-00000000"))
+        res = self.r.run("tc", "--change", "add-login-lock", "--stamp", "SCN-AUTH-0001")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        res = self.stage_check()
+        self.assertEqual(res.returncode, 0, res.stdout)
+        self.r.run("tc", "--change", "add-login-lock", "--write")
+        tc = self.r.read("openspec/changes/add-login-lock/tc.md")
+        self.assertIn("`tc/SCN-AUTH-0001.feature` 5단계", tc)
+
+    def test_spec_change_makes_doc_stale(self):
+        self.r.write(self.feat, FEATURE.format(stamp="@spec-00000000"))
+        self.r.run("tc", "--change", "add-login-lock", "--stamp", "SCN-AUTH-0001")
+        d = "openspec/changes/add-login-lock/specs/auth/spec.md"
+        self.r.write(d, self.r.read(d).replace("a user fails login 5 times", "a user fails login 3 times"))
+        res = self.stage_check()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("SCN-AUTH-0001 스펙 Scenario 가 바뀌었다", res.stdout)
+        self.r.run("tc", "--change", "add-login-lock", "--stamp", "SCN-AUTH-0001")
+        self.assertEqual(self.stage_check().returncode, 0)
+
+    def test_doc_cannot_go_beyond_spec(self):
+        bad = FEATURE.format(stamp="").replace("# 근거: 화면", "# 근거: 정책 필요").replace("# 근거: THEN 1\n", "")
+        self.r.write(self.feat, bad)
+        res = self.r.run("tc", "--change", "add-login-lock", "--stamp", "SCN-AUTH-0001")
+        self.assertEqual(res.returncode, 2)                      # 형식 오류면 지문을 찍지 않는다
+        out = self.stage_check().stdout
+        self.assertIn("정책 필요", out)
+        self.assertIn("스펙 THEN 1 을 확인하는 단계가 없다", out)
+        self.assertIn("확인 단계 바로 위에", out)
+
+    def test_orphan_and_blocked(self):
+        self.r.write("openspec/changes/add-login-lock/tc/SCN-AUTH-0009.feature", "@SCN-AUTH-0009\n")
+        self.r.write(self.feat, FEATURE.format(stamp="@spec-00000000 @막힘")
+                     .replace("# specloop TC 문서", "# 막힘: 테스트 계정을 만들 API 가 없다"))
+        self.r.run("tc", "--change", "add-login-lock", "--stamp", "SCN-AUTH-0001")
+        res = self.stage_check()
+        self.assertIn("스펙에 없는 Scenario 의 TC 문서", res.stdout)
+        self.assertNotIn("TC 문서 막힘", res.stdout)            # 막힘은 build 에서 기다릴 수 있다
+        self.r.write("openspec/changes/add-login-lock/tc/SCN-AUTH-0009.feature", "")
+        (self.r.root / "openspec/changes/add-login-lock/tc/SCN-AUTH-0009.feature").unlink()
+        self.assertEqual(self.stage_check().returncode, 0)
+        res = self.r.run("check", "--change", "add-login-lock", "--no-openspec")
+        self.assertIn("실패: G3 SCN-AUTH-0001 TC 문서 막힘: 테스트 계정을 만들 API 가 없다", res.stdout)
 
 
 class HookStageTest(unittest.TestCase):
@@ -353,6 +457,440 @@ class HookStageTest(unittest.TestCase):
         self.assertIn("아직 archive 안 됨", res.stdout)
 
 
+PLAN_DOC = textwrap.dedent("""\
+    # FRD-AUTH-0001 로그인 잠금
+
+    ## 시나리오
+
+    @FRD-AUTH-0001-S1
+    시나리오: 다섯 번 틀리면 잠김
+      만일 비밀번호를 5번 틀리면
+      그러면 계정이 잠긴다
+
+    @FRD-AUTH-0001-S2 @추가
+    시나리오: 30분 뒤 풀림
+      그러면 30분 뒤 다시 로그인할 수 있다
+
+    #### Scenario: 아무도 맡지 않은 것 (@FRD-AUTH-0001-S3)
+    - **WHEN** 관리자가 잠금을 푼다
+    """)
+
+
+class ProfileTest(unittest.TestCase):
+    """프로필: PC별 덮어쓰기, 잘못 들어간 키, 선택 옵션."""
+
+    def setUp(self):
+        self.r = Repo()
+
+    def tearDown(self):
+        self.r.close()
+
+    def test_local_override_and_env(self):
+        self.r.write(".specloop/profile.local.toml",
+                     '[[surfaces]]\nname = "server"\nresults = ["//wsl/build/*.xml"]\n[gates]\nbase = "develop"\n')
+        p = specloop.Profile(self.r.root)
+        self.assertEqual(p.surfaces[0]["results"], ["//wsl/build/*.xml"])
+        self.assertEqual(p.surfaces[0]["tests"], ["server/src/test/**"])          # 나머지 키는 그대로
+        self.assertEqual(p.base, "develop")
+        os.environ["SPECLOOP_PLAN_ROOT"] = str(self.r.root / "elsewhere")
+        try:
+            p = specloop.Profile(self.r.root)
+            self.assertEqual(p.plan_root, (self.r.root / "elsewhere").resolve())
+            self.assertIn("SPECLOOP_PLAN_ROOT", p.overrides)
+        finally:
+            del os.environ["SPECLOOP_PLAN_ROOT"]
+
+    def test_misplaced_and_unknown_keys(self):
+        self.r.write(".specloop/profile.toml", PROFILE + 'typo = 1\n[tracker]\nkind = "jira"\nnonfunctional = ["x"]\n')
+        out = self.r.run("doctor").stdout
+        self.assertIn("[tracker] 안에 최상위 키 nonfunctional 가 들어가 읽히지 않는다", out)
+        self.assertIn("[gates] 의 알 수 없는 키 typo", out)
+        self.assertNotIn("최상위 키 name", out)                    # [[surfaces]] name 은 제자리
+
+    def test_scenario_id_optional(self):
+        self.r.write(".specloop/profile.toml", PROFILE.replace("[plan]", "[ids]\nscenario_required = false\n[plan]"))
+        self.r.change()
+        d = "openspec/changes/add-login-lock/specs/auth/spec.md"
+        self.r.write(d, self.r.read(d) + "\n#### Scenario: no id here\n- **WHEN** x\n- **THEN** y\n")
+        out = self.r.run("tc", "--change", "add-login-lock").stdout
+        self.assertNotIn("문제:", out)
+        self.assertIn("ID 없는 Scenario 1개는 TC 표에서 빠졌다", out)
+
+    def test_id_required_folds_to_one_line(self):
+        self.r.change()
+        d = "openspec/changes/add-login-lock/specs/auth/spec.md"
+        self.r.write(d, self.r.read(d) + "".join(f"\n#### Scenario: no id {i}\n- **WHEN** x\n- **THEN** y\n"
+                                                 for i in range(5)))
+        out = self.r.run("tc", "--change", "add-login-lock").stdout
+        self.assertEqual(out.count("Scenario 머리줄에 ID 없음"), 1)
+        self.assertIn("ID 없음 5개", out)
+
+
+class PlanScenarioTest(unittest.TestCase):
+    """Scenario 정본이 기획 문서일 때 (태그 줄 + 다른 언어 키워드)."""
+
+    def setUp(self):
+        self.r = Repo()
+        self.r.write(".specloop/profile.toml", PROFILE.replace(
+            '[plan]\nroot = "docs/plan"',
+            '[ids]\nscenario = \'FRD-[A-Z]+-\\d{4}-S\\d+\'\n[plan]\nroot = "docs/plan"\n'
+            'scenario_source = "plan"\nscenario_keywords = ["Scenario", "시나리오"]'))
+        self.r.write("docs/plan/FRD-AUTH-0001.md", PLAN_DOC)
+        self.r.change()
+        d = "openspec/changes/add-login-lock/specs/auth/spec.md"
+        self.r.write(d, DELTA.replace("SCN-AUTH-0001 lock after five failures", "lock after five failures (FRD-AUTH-0001-S1)")
+                     .replace("SCN-AUTH-0002 unlock after timeout", "unlock after timeout"))
+        self.r.write("server/src/test/LockTest.java", 'a("FRD-AUTH-0001-S1") b("FRD-AUTH-0001-S2")\n')
+
+    def tearDown(self):
+        self.r.close()
+
+    def test_plan_scenarios_parsed(self):
+        p = specloop.Profile(self.r.root)
+        plan = specloop.plan_scenarios(p)
+        self.assertEqual(sorted(plan), ["FRD-AUTH-0001-S1", "FRD-AUTH-0001-S2", "FRD-AUTH-0001-S3"])
+        self.assertEqual(plan["FRD-AUTH-0001-S1"]["title"], "다섯 번 틀리면 잠김")
+        self.assertEqual(plan["FRD-AUTH-0001-S1"]["body"], ["만일 비밀번호를 5번 틀리면", "그러면 계정이 잠긴다"])
+        self.assertEqual(plan["FRD-AUTH-0001-S3"]["body"], ["- **WHEN** 관리자가 잠금을 푼다"])
+
+    def test_change_rows_come_from_cited_plan_ids(self):
+        self.r.scenario_row("| FRD-AUTH-0001-S2 | server | 자동 | | |")      # loop.md 에 적어도 맡는다
+        out = self.r.run("tc", "--change", "add-login-lock", "--write").stdout
+        self.assertIn("Scenario 2", out)
+        self.assertNotIn("ID 없음", out)                       # 정본이 기획이면 델타 Scenario 에 ID 가 없어도 된다
+        tc = self.r.read("openspec/changes/add-login-lock/tc.md")
+        self.assertIn("30분 뒤 풀림", tc)
+
+    def test_plan_gaps(self):
+        out = self.r.run("trace", "plan-gaps").stdout
+        self.assertIn("기획 Scenario 3", out)
+        self.assertRegex(out, r"change·스펙도 테스트도 없음 1\n  FRD-AUTH-0001.md\n    FRD-AUTH-0001-S3")
+        self.assertRegex(out, r"테스트만 있고 스펙에 없음 1\n  FRD-AUTH-0001.md\n    FRD-AUTH-0001-S2")
+        self.assertIn("기획 Scenario 1 ", self.r.run("trace", "plan-gaps", "FRD-AUTH-0001-S3").stdout)
+
+    def test_audit_reads_then_from_plan_in_other_language(self):
+        prof = self.r.read(".specloop/profile.toml")
+        self.r.write(".specloop/profile.toml", prof.replace('scenario_source = "plan"',
+                     'scenario_source = "plan"\nstep_keywords = { when = ["만일"], then = ["그러면"], and = ["그리고"] }'))
+        self.r.write("docs/plan/FRD-AUTH-0001.md", PLAN_DOC.replace(
+            "  그러면 계정이 잠긴다", "  그러면 계정이 잠긴다\n  그리고 알림이 간다\n  ```json\n  {}\n  ```"))   # 코드 펜스에서 본문이 끝난다
+        self.assertNotIn("step_keywords", self.r.run("doctor").stdout)
+        self.r.run("tc", "--change", "add-login-lock", "--audit", "5")
+        doc = self.r.read(".specloop/tc-audit.md")
+        s1 = doc.split("### FRD-AUTH-0001-S1")[1].split("단정:")[0]
+        self.assertIn("- 계정이 잠긴다\n- 알림이 간다", s1)              # 그러면 뒤 그리고 = 그러면
+        self.assertNotIn("비밀번호를 5번", s1)                               # 만일 = WHEN
+        self.assertNotIn("```", s1)
+        self.assertNotIn("스펙 본문에 THEN 없음", s1)
+
+    def test_merged_scenario_is_not_a_gap(self):
+        prof = self.r.read(".specloop/profile.toml")
+        self.r.write(".specloop/profile.toml", prof.replace('scenario_source = "plan"',
+                     'scenario_source = "plan"\nmerged_pattern = \'합쳤다|merged into\''))
+        self.r.write("docs/plan/FRD-AUTH-0001.md", PLAN_DOC + "\n@FRD-AUTH-0001-S4\n시나리오: 옛 잠금 해제\n  (합침) S2 로 합쳤다\n")
+        d = "openspec/changes/add-login-lock/proposal.md"
+        self.r.write(d, self.r.read(d) + "\n근거: FRD-AUTH-0001-S4\n")
+        out = self.r.run("trace", "plan-gaps").stdout
+        self.assertIn("합치거나 없앤 Scenario (빈칸 아님) 1", out)
+        self.assertIn("FRD-AUTH-0001-S4  옛 잠금 해제  :", out)
+        self.assertIn("— (합침) S2 로 합쳤다", out)
+        self.assertIn("change·스펙도 테스트도 없음 1\n", out)              # S3 만 — S4 는 빈칸이 아니다
+        out = self.r.run("tc", "--change", "add-login-lock").stdout
+        self.assertIn("합치거나 없앤 기획 Scenario 1개는 TC 표에서 뺐다", out)
+        self.assertNotIn("FRD-AUTH-0001-S4", out)
+
+
+class HumanCheckTest(unittest.TestCase):
+    def setUp(self):
+        self.r = Repo()
+        self.r.change()
+        self.r.write("server/src/test/LockTest.java", 'a("SCN-AUTH-0001")\n')
+        self.r.junit(("SCN-AUTH-0001", "pass"))
+        p = "openspec/changes/add-login-lock/loop.md"
+        self.r.write(p, self.r.read(p).replace(
+            "| Scenario | 확인 방법 | 결과 | 날짜·확인자 |\n|---|---|---|---|",
+            "| ID | 확인 방법 | 판정 | 캡처 |\n|---|---|---|---|\n| SCN-AUTH-0002 | 화면 | ○ | shots/0002.png |"))
+
+    def tearDown(self):
+        self.r.close()
+
+    def test_human_check_counted_apart_from_tests(self):
+        res = self.r.run("check", "--change", "add-login-lock", "--stage", "build", "--no-openspec")
+        self.assertEqual(res.returncode, 1)                     # 사람 확인이 테스트를 대신하지 않는다
+        self.assertIn("SCN-AUTH-0002 를 적은 테스트가 없다 · 사람 확인 ○", res.stdout)
+        self.assertIn("테스트 없이 사람 확인 1", res.stdout)
+        self.r.scenario_row("| SCN-AUTH-0002 | server | 수동 | | |")   # 수동으로 정하면 통과로 센다
+        res = self.r.run("check", "--change", "add-login-lock", "--stage", "build", "--no-openspec")
+        self.assertNotIn("SCN-AUTH-0002 를 적은 테스트가 없다", res.stdout)
+        self.assertNotIn("SCN-AUTH-0002 수동", res.stdout)            # ○ = 수동 통과 (TC 문서는 따로 요구)
+        self.r.run("tc", "--change", "add-login-lock", "--write")
+        self.assertIn("shots/0002.png", self.r.read("openspec/changes/add-login-lock/tc.md"))
+
+
+@unittest.skipUnless(HAS_OPENSPEC, "openspec CLI 없음")
+class G1ScopeTest(unittest.TestCase):
+    def test_only_touched_changes_validated(self):
+        r = Repo()
+        try:
+            r.write("openspec/changes/someone-else/proposal.md", "broken\n")   # 남의 change: validate 실패
+            r.write("openspec/changes/someone-else/specs/x/spec.md", "## ADDED Requirements\n### Requirement: X\nno\n")
+            r.commit()
+            r.git("checkout", "-q", "-b", "mine")
+            r.change()
+            r.write("server/src/test/LockTest.java", 'a("SCN-AUTH-0001") b("SCN-AUTH-0002")\n')
+            r.junit(("SCN-AUTH-0001", "pass"), ("SCN-AUTH-0002", "pass"))
+            out = r.run("check", "--change", "add-login-lock", "--stage", "build", "--base", "feature").stdout
+            self.assertNotIn("someone-else", out)
+            self.assertNotIn("validate", out.split("결과:")[0])
+            r.write(".specloop/profile.toml", PROFILE.replace('base = "main"', 'base = "main"\nvalidate = "all"'))
+            out = r.run("check", "--change", "add-login-lock", "--stage", "build", "--base", "feature").stdout
+            self.assertIn("G1 openspec validate --all --strict 실패", out)
+        finally:
+            r.close()
+
+
+class ResultsPathTest(unittest.TestCase):
+    def test_absolute_results_glob_outside_repo(self):
+        r = Repo()
+        out_dir = tempfile.TemporaryDirectory()
+        try:
+            r.change()
+            r.write("server/src/test/LockTest.java", 'a("SCN-AUTH-0001") b("SCN-AUTH-0002")\n')
+            Path(out_dir.name, "TEST-lock.xml").write_text(
+                '<testsuite><testcase name="SCN-AUTH-0001" classname="LockTest"/>'
+                '<testcase name="SCN-AUTH-0002" classname="LockTest"/></testsuite>', encoding="utf-8")
+            g = Path(out_dir.name).as_posix() + "/*.xml"            # 저장소 밖 절대 경로 (WSL·CI 산출물)
+            out = r.run("tc", "--change", "add-login-lock", "--results", g).stdout
+            self.assertIn("통과 2", out)
+            r.write(".specloop/profile.local.toml", f'[[surfaces]]\nname = "server"\nresults = ["{g}"]\n')
+            self.assertIn("통과 2", r.run("tc", "--change", "add-login-lock").stdout)
+        finally:
+            r.close(); out_dir.cleanup()
+
+
+class PlanRefTest(unittest.TestCase):
+    def test_plan_read_from_ref_not_checkout(self):
+        r = Repo()
+        try:
+            r.write(".specloop/profile.toml", PROFILE.replace(
+                '[plan]\nroot = "docs/plan"',
+                '[ids]\nscenario = \'FRD-[A-Z]+-\\d{4}-S\\d+\'\n[plan]\nroot = "plan"\nref = "main"\n'
+                'scenario_keywords = ["Scenario", "시나리오"]'))
+            plan = r.root / "plan"
+            plan.mkdir()
+            subprocess.run(["git", "init", "-q", "-b", "main"], cwd=plan, check=True)
+            (plan / "FRD-AUTH-0001.md").write_text(PLAN_DOC, encoding="utf-8")
+            for c in (["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c"],
+                      ["checkout", "-q", "-b", "old"]):
+                subprocess.run(["git", *c], cwd=plan, check=True)
+            (plan / "FRD-AUTH-0001.md").write_text("# 옛 브랜치: Scenario 없음\n", encoding="utf-8")
+            p = specloop.Profile(r.root)
+            self.assertEqual(len(specloop.plan_scenarios(p)), 3)          # 체크아웃(old)이 아니라 main
+            self.assertIn("기획: main", r.run("doctor").stdout)
+        finally:
+            r.close()
+
+
+class ArchiveAfterMergeTest(unittest.TestCase):
+    """머지 뒤 QA 를 거쳐 아카이브하는 팀: 한 브랜치가 여러 바퀴를 고친다."""
+
+    def test_multi_change_and_after_merge(self):
+        r = Repo()
+        try:
+            r.change("add-login-lock")
+            r.change("add-audit-log")
+            r.write("server/src/test/LockTest.java", 'a("SCN-AUTH-0001") b("SCN-AUTH-0002")\n')
+            r.junit(("SCN-AUTH-0001", "pass"), ("SCN-AUTH-0002", "pass"))
+            out = r.run("check", "--stage", "build", "--no-openspec").stdout
+            self.assertIn("--change a,b,c", out)                         # 둘 다 건드려 하나를 못 고름
+            out = r.run("check", "--change", "add-login-lock,add-audit-log", "--stage", "merge",
+                        "--no-openspec").stdout
+            self.assertIn("· add-login-lock,add-audit-log ·", out)
+            self.assertIn("Scenario 4개", out)
+            self.assertIn("아카이브되지 않았다", out)                    # 기본 same_pr
+            r.write(".specloop/profile.toml", PROFILE.replace('base = "main"', 'base = "main"\narchive = "after_merge"'))
+            res = r.run("check", "--change", "add-login-lock,add-audit-log", "--stage", "merge", "--no-openspec")
+            self.assertNotIn("아카이브되지 않았다", res.stdout)
+            self.assertEqual(res.returncode, 0, res.stdout)
+            r.run("stage", "add-login-lock", "5-close", "--force", "--why", "test")
+            self.assertIn("닫혔지만 아카이브 안 된 바퀴 1", r.run("status").stdout)
+        finally:
+            r.close()
+
+
+LONG = "The system SHALL keep the record. " + "It also explains many edge cases in prose here. " * 14
+
+
+@unittest.skipUnless(HAS_OPENSPEC, "openspec CLI 없음")
+class G1RatchetTest(unittest.TestCase):
+    """기준에도 있던 validate 경고는 이번 PR 탓이 아니다 — 새로 생긴 문제만 실패."""
+
+    def test_old_warnings_pass_new_ones_fail(self):
+        r = Repo()
+        try:
+            d = "openspec/changes/old-one"
+            r.write(f"{d}/proposal.md", PROPOSAL)
+            r.write(f"{d}/tasks.md", TASKS)
+            r.write(f"{d}/specs/rec/spec.md", "## Purpose\nKeep records of account events for later audit by staff.\n\n"
+                    "## ADDED Requirements\n### Requirement: Record\n" + LONG + "\n\n"
+                    "#### Scenario: SCN-REC-0001 kept\n- **WHEN** x\n- **THEN** y\n")
+            r.git("checkout", "-q", "main"); r.commit(); r.git("checkout", "-q", "-b", "qa-fix")
+            r.write(f"{d}/design.md", "## Decision\nsmall fix\n")              # 설계 한 줄만 고친 QA 수정
+            res = r.run("check", "--base", "main", "--change", "old-one", "--stage", "build")
+            self.assertNotIn("G1 openspec validate", res.stdout.split("결과:")[0].replace("주의: G1 openspec", ""))
+            self.assertIn("기준(main)에도 있던 문제 1개뿐이라 통과 (래칫)", res.stdout)
+
+            t = r.read(f"{d}/specs/rec/spec.md")
+            r.write(f"{d}/specs/rec/spec.md", t + "\n### Requirement: Second\n" + LONG + "\n\n"
+                    "#### Scenario: SCN-REC-0002 two\n- **WHEN** x\n- **THEN** y\n")
+            res = r.run("check", "--base", "main", "--change", "old-one", "--stage", "build")
+            self.assertIn("새 문제 1개 (기준에도 있던 문제 1개는 제외)", res.stdout)
+
+            r.write(".specloop/profile.toml", PROFILE.replace('base = "main"', 'base = "main"\nvalidate_ratchet = false'))
+            res = r.run("check", "--base", "main", "--change", "old-one", "--stage", "build")
+            self.assertIn("--strict 실패", res.stdout)
+            self.assertIn("바퀴가 아닌 진행 중 change 1개", r.run("status").stdout)
+        finally:
+            r.close()
+
+
+class RealUseTest(unittest.TestCase):
+    """실사용에서 걸린 것: --results 더하기, 테스트로 바퀴 추정, ID 없는 표면."""
+
+    def setUp(self):
+        self.r = Repo()
+        self.r.change()
+        self.r.write("server/src/test/LockTest.java", 'a("SCN-AUTH-0001") b("SCN-AUTH-0002")\n')
+        self.r.junit(("SCN-AUTH-0001", "pass"))                       # 프로필 results 에 0001
+        self.r.write("e2e/out/e2e.xml", '<testsuite><testcase name="SCN-AUTH-0002" classname="E2E"/></testsuite>')
+
+    def tearDown(self):
+        self.r.close()
+
+    def test_results_option_adds_to_profile(self):
+        out = self.r.run("tc", "--change", "add-login-lock", "--results", "e2e/out/*.xml").stdout
+        self.assertIn("통과 2", out)                                     # 프로필 것 + 더한 것
+        out = self.r.run("tc", "--change", "add-login-lock", "--results", "e2e/out/*.xml", "--only-results").stdout
+        self.assertIn("통과 1", out)
+
+    def test_changes_guessed_from_test_ids(self):
+        self.r.commit()
+        self.r.git("checkout", "-q", "-b", "qa-fix")
+        self.r.change("add-audit-log")
+        d = "openspec/changes/add-audit-log/specs/auth/spec.md"
+        self.r.write(d, self.r.read(d).replace("SCN-AUTH-0001", "SCN-AUTH-0101").replace("SCN-AUTH-0002", "SCN-AUTH-0102"))
+        self.r.write("server/src/test/AuditTest.java", 'x("SCN-AUTH-0101")\ny("SCN-AUTH-0102")\n')
+        self.r.commit()
+        self.r.git("checkout", "-q", "-b", "qa-fix2")
+        self.r.write("server/src/test/AuditTest.java", 'x("SCN-AUTH-0101")\ny("SCN-AUTH-0102") // fixed\n')
+        out = self.r.run("check", "--base", "qa-fix", "--stage", "build", "--no-openspec").stdout
+        self.assertIn("바뀐 테스트 줄의 Scenario ID 로 추정한 change 1개", out)
+        self.assertIn("    --change add-audit-log\n", out)               # 바꾼 줄(0102)만 — 0001 쪽은 안 끌려온다
+        self.r.write("server/src/test/AuditTest.java", 'x("SCN-AUTH-0101") z("SCN-AUTH-0001")\ny("SCN-AUTH-0102")\n')
+        out = self.r.run("check", "--base", "qa-fix", "--stage", "build", "--no-openspec", "--guess", "file").stdout
+        self.assertIn("바뀐 테스트 파일의 Scenario ID 로 추정한 change 2개", out)
+
+    def test_surface_without_any_id(self):
+        self.r.write(".specloop/profile.toml", PROFILE + '[[surfaces]]\nname = "mobile"\nroot = "mobile"\n'
+                     'tests = ["mobile/test/**"]\n')
+        self.r.write("mobile/test/a_test.dart", "test('잠금', () {});\n")
+        out = self.r.run("doctor").stdout
+        self.assertIn("표면 mobile: Scenario ID 를 적은 테스트가 0", out)
+        self.assertIn("표면 server: 테스트 파일 1 · Scenario ID 를 적은 파일 1", out)
+
+    def test_check_failure_blamed_on_dead_surface(self):
+        self.r.write(".specloop/profile.toml", PROFILE + '[[surfaces]]\nname = "mobile"\nroot = "mobile"\n'
+                     'tests = ["mobile/test/**"]\n')
+        self.r.write("mobile/test/a_test.dart", "test('잠금', () {});\n")
+        self.r.write("server/src/test/LockTest.java", 'a("SCN-AUTH-0001")\n')
+        self.r.scenario_row("| SCN-AUTH-0002 | mobile | 자동 | 아니오 | |")
+        out = self.r.run("check", "--change", "add-login-lock", "--stage", "build", "--no-openspec").stdout
+        self.assertIn("결과: 실패 — 실패 1개 모두 ID 0 표면(mobile) 것", out)
+        self.r.write("server/src/test/LockTest.java", 'a("SCN-AUTH-9999")\n')   # 우리 표면에도 빈칸 → 일부만
+        (self.r.root / "server/build/TEST-lock.xml").unlink()
+        out = self.r.run("check", "--change", "add-login-lock", "--stage", "build", "--no-openspec").stdout
+        self.assertIn("결과: 실패 — 실패 2개 중 1개는 ID 0 표면(mobile) 것", out)
+
+    def test_dead_surface_from_scenario_hint(self):
+        """loop.md 표면 칸이 없는 일반 change: 프로필 scenario_hint 로 표면 추정."""
+        self.r.write(".specloop/profile.toml", PROFILE + '[[surfaces]]\nname = "mobile"\nroot = "mobile"\n'
+                     'tests = ["mobile/test/**"]\nscenario_hint = ["AUTH-000[2-9]"]\n')
+        self.r.write("mobile/test/a_test.dart", "test('잠금', () {});\n")
+        self.r.write("server/src/test/LockTest.java", 'a("SCN-AUTH-0001")\n')
+        out = self.r.run("check", "--change", "add-login-lock", "--stage", "build", "--no-openspec").stdout
+        self.assertIn("결과: 실패 — 실패 1개 모두 ID 0 표면(mobile) 것 (그중 1개는 표면을 scenario_hint 로 추정)", out)
+        self.assertNotIn("scenario_hint", self.r.run("doctor").stdout)       # 아는 키 — 경고 없음
+
+
+class AuditTest(unittest.TestCase):
+    """표본 감사: 연결 + 통과 ≠ 검증. 판정은 사람이, 집계는 tc·check 가."""
+
+    def test_audit_sample_and_summary(self):
+        r = Repo()
+        try:
+            r.change()
+            r.write("server/src/test/LockTest.java",
+                    '@Test\nvoid lock() { // SCN-AUTH-0001\n  login(5);\n  assertThat(locked()).isTrue();\n}\n'
+                    '@Test\nvoid unlock() { // SCN-AUTH-0002\n  verify(clock).tick();\n}\n')
+            r.junit(("SCN-AUTH-0001", "pass"), ("SCN-AUTH-0002", "pass"))
+            out = r.run("tc", "--change", "add-login-lock", "--audit", "5", "--seed", "1").stdout
+            self.assertIn("새 표본 2 (연결 쌍 2 · 이미 표에 0)", out)
+            doc = r.read(".specloop/tc-audit.md")
+            self.assertIn("| SCN-AUTH-0001 | `server/src/test/LockTest.java:2` |  |  |", doc)
+            self.assertIn("- `4: assertThat(locked()).isTrue();`", doc)
+            self.assertNotIn("verify(clock)", doc.split("### SCN-AUTH-0002")[0])     # 다음 테스트의 단정은 안 섞인다
+            r.write(".specloop/tc-audit.md", doc
+                    .replace("| SCN-AUTH-0001 | `server/src/test/LockTest.java:2` |  |  |",
+                             "| SCN-AUTH-0001 | `server/src/test/LockTest.java:2` | 맞음 |  |")
+                    .replace("| SCN-AUTH-0002 | `server/src/test/LockTest.java:7` |  |  |",
+                             "| SCN-AUTH-0002 | `server/src/test/LockTest.java:7` | 약함 | mock 호출만 |"))
+            out = r.run("tc", "--change", "add-login-lock").stdout
+            self.assertIn("표본 감사 2 · 판정 2 (맞음 1 · 약함 1 · 틀린 연결 0 · 무의미 0) — 맞음이 아닌 비율 50%", out)
+            out = r.run("tc", "--change", "add-login-lock", "--audit").stdout          # 다시 뽑아도 판정은 남는다
+            self.assertIn("새 표본 0 (연결 쌍 2 · 이미 표에 2)", out)
+            self.assertIn("| 약함 | mock 호출만 |", r.read(".specloop/tc-audit.md"))
+        finally:
+            r.close()
+
+
+class BaselineTest(unittest.TestCase):
+    """도입 시점 기준선: 그 전 빚은 숫자로만, 새로 생긴 고아만 나열."""
+
+    def test_orphans_after_baseline(self):
+        r = Repo()
+        try:
+            r.change()                                                  # 테스트 없는 Scenario 2개 = 도입 전 빚
+            out = r.run("trace", "baseline").stdout
+            self.assertIn("테스트 없는 Scenario 2", out)
+            self.assertTrue((r.root / ".specloop/trace-baseline.json").exists())
+            d = "openspec/changes/add-login-lock/specs/auth/spec.md"
+            r.write(d, r.read(d) + "\n#### Scenario: SCN-AUTH-0003 new one\n- **WHEN** x\n- **THEN** y\n")
+            out = r.run("trace", "orphans").stdout
+            self.assertIn("테스트 없는 Scenario 3 (기준선 이후 새 것 1 · 기준선부터 있던 것 2)", out)
+            self.assertIn("SCN-AUTH-0003", out)
+            self.assertNotIn("  SCN-AUTH-0001", out)
+            self.assertIn("  SCN-AUTH-0001", r.run("trace", "orphans", "--all").stdout)
+        finally:
+            r.close()
+
+
+class IdCandidatesTest(unittest.TestCase):
+    def test_candidates_from_git_history(self):
+        r = Repo()
+        try:
+            r.change()
+            r.write("server/src/test/LockTest.java", "void lockAfterFive() {}\n")   # ID 없는 테스트, change 와 같은 커밋
+            r.commit()
+            r.write("server/src/test/OtherTest.java", "void other() {}\n")
+            r.commit()
+            out = r.run("trace", "id-candidates").stdout
+            self.assertIn("Scenario ID 없는 테스트 파일 2 / 2 · git 기록으로 후보가 있는 것 1", out)
+            self.assertIn("server/src/test/LockTest.java\n  add-login-lock (같은 커밋 1번)\n    SCN-AUTH-0001", out)
+            self.assertNotIn("OtherTest", out)
+        finally:
+            r.close()
+
+
 class AsmTest(unittest.TestCase):
     def test_forbidden_and_missing_row(self):
         r = Repo()
@@ -420,6 +958,9 @@ class OpenSpecTest(unittest.TestCase):
             r.change()
             r.write("server/src/test/LockTest.java", 'a("SCN-AUTH-0001") b("SCN-AUTH-0002")\n')
             r.junit(("SCN-AUTH-0001", "pass"), ("SCN-AUTH-0002", "pass"))
+            r.scenario_row("| SCN-AUTH-0001 | server | 자동 | 예 | |")
+            r.write("openspec/changes/add-login-lock/tc/SCN-AUTH-0001.feature", FEATURE.format(stamp=""))
+            self.assertEqual(r.run("tc", "--change", "add-login-lock", "--stamp", "SCN-AUTH-0001").returncode, 0)
             v = subprocess.run("openspec validate add-login-lock --strict --no-interactive", shell=True,
                                cwd=r.root, capture_output=True, text=True, encoding="utf-8")
             self.assertEqual(v.returncode, 0, v.stdout + v.stderr)   # loop.md·review.md 가 있어도 통과
@@ -433,6 +974,9 @@ class OpenSpecTest(unittest.TestCase):
             self.assertEqual(a.returncode, 0, a.stdout + a.stderr)
             archived = list((r.root / "openspec/changes/archive").glob("*-add-login-lock/loop.md"))
             self.assertEqual(len(archived), 1, "loop.md 가 change 와 함께 아카이브돼야 한다")
+            feats = list((r.root / "openspec/changes/archive").glob("*-add-login-lock/tc/SCN-AUTH-0001.feature"))
+            self.assertEqual(len(feats), 1, "TC 문서도 change 와 함께 아카이브돼야 한다")
+            self.assertEqual(set(specloop.latest_features(specloop.Profile(r.root))), {"SCN-AUTH-0001"})
 
             res = r.run("check")                                  # 바퀴를 diff 에서 찾는다 (아카이브 쪽)
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)

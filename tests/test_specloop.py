@@ -1011,5 +1011,21 @@ class OpenSpecTest(unittest.TestCase):
             r.close()
 
 
+class FieldOrSubTests(unittest.TestCase):
+    """review 끝 조건: 「무엇을 만들었나」는 같은 줄 요약이든 아래 들여쓴 하위 불릿이든 채워진 것으로 본다."""
+
+    def test_same_line(self):
+        self.assertEqual(specloop.field_or_sub("- 무엇을 만들었나: 잠금 안내\n- TC: 1\n", "무엇을 만들었나"), "잠금 안내")
+
+    def test_sub_bullets(self):
+        t = "- 무엇을 만들었나:\n  - 동의 API\n  - 포즈 저장\n- TC: 1\n"
+        self.assertIn("동의 API", specloop.field_or_sub(t, "무엇을 만들었나"))
+
+    def test_empty_stays_empty(self):
+        # 템플릿 그대로(콜론 뒤 비고, 다음 줄은 들여쓰기 없는 불릿)는 여전히 빈 값
+        self.assertEqual(specloop.field_or_sub("- 무엇을 만들었나: \n- TC: 통과 0\n", "무엇을 만들었나"), "")
+        self.assertEqual(specloop.field_or_sub("- 무엇을 만들었나:\n\n## 질문\n  - x\n", "무엇을 만들었나"), "")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -443,6 +443,15 @@ def field(text: str, name: str) -> str:
     return m.group(1).strip() if m else ""
 
 
+def field_or_sub(text: str, name: str) -> str:
+    """`- 이름: 값` 의 값. 콜론 뒤가 비어도 바로 아래 들여쓴 줄(하위 불릿)이 있으면 그 줄들을 값으로 본다."""
+    v = field(text, name)
+    if v:
+        return v
+    m = re.search(rf"^- {re.escape(name)}:[ \t]*\r?\n((?:[ \t]+\S[^\r\n]*(?:\r?\n|$))+)", text, re.M)
+    return m.group(1).strip() if m else ""
+
+
 def set_field(text: str, name: str, value: str) -> str:
     return re.sub(rf"^- {re.escape(name)}:[^\r\n]*", f"- {name}: {value}", text, count=1, flags=re.M)
 
@@ -1454,7 +1463,7 @@ def stage_gaps(prof: Profile, cid: str, code: str, results: list[str] | None) ->
         gaps += [f"가정 {e}" for e in errs]
     elif code == "3-review":
         rv = read_text(d / REVIEW) or ""
-        if not field(rv, "무엇을 만들었나"):
+        if not field_or_sub(rv, "무엇을 만들었나"):
             gaps.append("review.md 「보고」의 「무엇을 만들었나」가 비었다")
         if "(무엇을 정하나)" in rv:
             gaps.append("review.md 질문이 템플릿 그대로다 (질문이 없으면 Q 절을 지운다)")

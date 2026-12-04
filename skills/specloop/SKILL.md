@@ -21,6 +21,8 @@ description: OpenSpec change 하나를 구현→보고(review.md)→사람 답·
 ```bash
 SL="<이 스킬 폴더>/scripts/specloop.py"
 python -X utf8 "$SL" <명령> ...      # Windows 에서 python 이 안 잡히면 py -3.11
+# python 이 3.11 미만이면(우분투 22.04 는 3.10) 스크립트가 종료 코드 2 로 안내한다. uv 가 있으면:
+uv run --python 3.11 python -X utf8 "$SL" <명령> ...
 ```
 
 ## 명령

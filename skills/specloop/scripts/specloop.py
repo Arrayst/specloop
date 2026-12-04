@@ -12,6 +12,17 @@ Python 3.11+, 표준 라이브러리만. 모든 입출력 UTF-8.
 """
 from __future__ import annotations
 
+import sys
+
+if sys.version_info < (3, 11):   # tomllib 가 3.11 부터라, 다른 import 보다 먼저 막는다
+    sys.stderr.write(
+        "specloop: Python 3.11 이상이 필요합니다 (지금 %d.%d.%d).\n"
+        "  uv 가 있으면: uv run --python 3.11 python -X utf8 %s <명령> ...\n"
+        "  없으면: https://docs.astral.sh/uv/ 에서 uv 를 설치하거나 python 3.11+ 를 설치하세요.\n"
+        % (*sys.version_info[:3], sys.argv[0])
+    )
+    raise SystemExit(2)
+
 import argparse
 import datetime as dt
 import difflib

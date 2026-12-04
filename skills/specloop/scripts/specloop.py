@@ -189,7 +189,7 @@ PROFILE_KEYS = {   # doctor 가 모르는 키·잘못 들어간 키를 알린다
     "spec": {"home", "openspec_dir", "lock_file"},
     "plan": {"root", "ref", "globs", "scenario_source", "scenario_keywords", "merged_pattern", "step_keywords"},
     "grades": {"forbidden", "human", "fast"},
-    "gates": {"asm_cap", "asm_expiry_days", "hotfix_days", "base", "validate", "validate_ratchet", "archive", "archive_days"},
+    "gates": {"asm_cap", "asm_expiry_days", "hotfix_days", "base", "validate", "validate_ratchet", "archive", "archive_days", "legacy_changes"},
     "surfaces": {"name", "root", "behavior", "tests", "build", "test", "results", "scenario_hint"},
     "hooks": {"name", "on", "run", "do", "skill", "ask", "must_pass", "pack"},
 }
@@ -305,6 +305,7 @@ class Profile:
         if self.archive not in ("same_pr", "after_merge"):
             raise UsageError("[gates] archive 는 same_pr(코드와 같은 PR 에서) | after_merge(머지·QA 뒤 따로)")
         self.archive_days = int(gates.get("archive_days", 14))
+        self.legacy_changes = list(gates.get("legacy_changes", []))   # 스펙이 이 change 안에 사는 옛 change 이름 glob
         self.validate = gates.get("validate", "touched")
         self.validate_ratchet = bool(gates.get("validate_ratchet", True))
         if self.validate not in ("touched", "all"):
@@ -1918,12 +1919,13 @@ def cmd_check(prof: Profile, a) -> int:
         active = set()
         for f in files:
             m = re.match(rf"^{re.escape(osp)}changes/([^/]+)/", f)
-            if m and m[1] != "archive" and (prof.changes / m[1]).exists():
+            if m and m[1] != "archive" and (prof.changes / m[1]).exists() and not match_any(m[1], prof.legacy_changes):
                 active.add(m[1])
         if prof.archive == "same_pr":   # after_merge: 머지·QA 뒤 따로 아카이브 (status 가 오래된 것을 알린다)
             for c in sorted(active):
                 g1.append(f"변경 '{c}' 가 아카이브되지 않았다 (openspec archive {c} --yes)")
-            touched_delta = any(re.match(rf"^{re.escape(osp)}changes/.+/specs/", f) for f in files)
+            touched_delta = any((m := re.match(rf"^{re.escape(osp)}changes/([^/]+)/specs/", f))
+                                and not match_any(m[1], prof.legacy_changes) for f in files)
             touched_base = any(f.startswith(osp + "specs/") for f in files)
             if touched_delta and not touched_base and not active:
                 g1.append("스펙 변경분이 있는데 기준본 openspec/specs/ 변경이 없다")

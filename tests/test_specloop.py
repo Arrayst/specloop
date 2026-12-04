@@ -718,6 +718,32 @@ class ArchiveAfterMergeTest(unittest.TestCase):
             r.close()
 
 
+class LegacyChangesTest(unittest.TestCase):
+    """스펙이 진행 중 change 안에 사는 저장소: 옛 change 를 고쳐도 G1 아카이브 누락에 안 걸린다."""
+
+    def test_legacy_change_edit_not_flagged(self):
+        r = Repo()
+        try:
+            d = "openspec/changes/old-station"
+            r.write(f"{d}/proposal.md", PROPOSAL)
+            r.write(f"{d}/tasks.md", TASKS)
+            r.write(f"{d}/specs/rec/spec.md", "## ADDED Requirements\n### Requirement: Rec\nold\n")
+            r.commit()
+            r.git("checkout", "-q", "-b", "mine")
+            r.change()
+            r.write(f"{d}/specs/rec/spec.md", "## ADDED Requirements\n### Requirement: Rec\nnew\n")   # 제자리 수정
+            r.write("server/src/test/LockTest.java", 'a("SCN-AUTH-0001") b("SCN-AUTH-0002")\n')
+            r.junit(("SCN-AUTH-0001", "pass"), ("SCN-AUTH-0002", "pass"))
+            args = ("check", "--change", "add-login-lock", "--stage", "build", "--base", "main", "--no-openspec")
+            self.assertIn("'old-station' 가 아카이브되지 않았다", r.run(*args).stdout)
+            r.write(".specloop/profile.toml", PROFILE.replace('base = "main"', 'base = "main"\nlegacy_changes = ["old-*"]'))
+            out = r.run(*args).stdout
+            self.assertNotIn("old-station", out)
+            self.assertIn("'add-login-lock' 가 아카이브되지 않았다", out)   # 이번 바퀴는 그대로 닫아야 한다
+        finally:
+            r.close()
+
+
 LONG = "The system SHALL keep the record. " + "It also explains many edge cases in prose here. " * 14
 
 

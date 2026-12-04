@@ -70,6 +70,7 @@ validate = "touched"       # G1 openspec validate 범위: touched(이번 diff �
 validate_ratchet = true    # 기준(base)에도 있던 validate 문제는 빼고 이번에 새로 생긴 것만 실패
 archive = "same_pr"        # same_pr(코드와 같은 PR 에서 archive) | after_merge(머지·QA 뒤 따로 몰아서)
 archive_days = 14          # after_merge: 닫힌 뒤 아카이브 안 된 바퀴가 시작부터 이 영업일을 넘으면 status 가 알린다
+legacy_changes = []        # 스펙을 openspec/specs/ 가 아니라 아직 안 닫은 change 안에 두는 저장소: 그 change 이름 glob (예: ["old-*"])
 ```
 
 - **모든 glob(`behavior`·`tests`·`results`·`[grades]`)과 명령은 저장소 루트 기준이다.** 표면 `root`는 그 표면의 폴더를 알려 주는 값일 뿐, glob 앞에 붙지 않는다. 모노레포면 glob에 `server/`처럼 폴더를 직접 쓴다.
@@ -109,6 +110,14 @@ results = ["//wsl.localhost/Ubuntu/home/me/build/test-results/**/*.xml"]
 - G1이 「아카이브 안 됨」·「기준본 반영 없음」을 묻지 않는다(validate는 그대로). align 끝 조건에서도 archive를 빼고, QA가 끝나면 따로 archive한다.
 - `status`가 닫혔는데(5-close) 아카이브 안 된 바퀴와 가장 오래된 것을 보여 주고, `archive_days`를 넘으면 알린다.
 - 머지 뒤 QA 수정처럼 **한 브랜치가 여러 바퀴를 고치면** `check --change a,b,c`로 그 바퀴들의 Scenario를 함께 본다. 스펙은 안 고치고 코드·테스트만 고친 바퀴는 `check`가 「바뀐 테스트의 Scenario ID로 추정한 change」로 알려 준다(확정은 `--change`).
+
+### 스펙이 진행 중 change 안에 사는 저장소 — `legacy_changes`
+
+출시 전까지 스펙을 `openspec/specs/` 가 아니라 아직 안 닫은 change 안에 두고, 그 change 의 `spec.md` 를 그 자리에서 고치는 저장소가 있다(델타로는 「기존 문장을 고침」을 못 쓴다).
+이때 G1 이 diff 가 건드린 change 를 모두 「이번에 닫아야 할 바퀴」로 봐서, 내 바퀴가 아닌 옛 change 가 「아카이브되지 않았다」로 걸린다.
+`[gates] legacy_changes = ["이름-glob", ...]` 에 그 옛 change 이름을 적으면 G1 의 「아카이브 누락」·「기준본 반영 없음」 계산에서 뺀다. 이번 바퀴 change 는 그대로 닫아야 한다.
+- validate 는 그대로 한다(기준에도 있던 문제는 래칫이 빼므로, 고치다 새로 깨뜨린 것만 걸린다).
+- glob 은 change 폴더 이름에만 맞춘다(경로 아님). `archive/` 아래는 해당 없음.
 
 ### Scenario ID — 기존 체계를 그대로
 

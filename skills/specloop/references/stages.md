@@ -38,6 +38,7 @@
 6. loop.md 「Scenario」 표에 ID · 표면 · 자동/수동 · 화면(화면 동작이 있으면 `예` → build에서 TC 문서를 쓴다).
 7. 스펙으로 옮기지 못한 문장 = 결정 필요. loop.md 「결정 필요」 표에 적고, 각 항목이 건드릴 파일로 `grade` 실행.
 8. **`forbidden` 등급 결정이 하나라도 있으면** 여기서 멈추고 A/B로 묻는다. 답을 받기 전엔 2단계로 가지 않는다.
+   - 결정이 바퀴 일부(예: 서버 Scenario 만)에만 걸리고 나머지는 상관없으면 **change 를 나눈다.** 바퀴는 change 마다 따로 서므로, 상관없는 몫은 start 를 통과해 먼저 간다. 나눌 때 새 capability 이름이 서로 겹치면 안 된다(둘 다 `## ADDED`로 같은 이름을 만들면 archive 때 충돌하니 이름을 바꾼다). 결정 하나를 Scenario 별로 갈라 막는 칸은 없다.
 9. `openspec validate <id> --strict` 통과.
 
 **끝 조건:** (검사) `openspec validate <id> --strict` 통과 · 모든 Scenario에 ID · 「결정 필요」에 등급 forbidden이면서 상태 대기인 행 0. → `stage <id> 1-start`

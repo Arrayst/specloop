@@ -1877,6 +1877,7 @@ AUDIT_VERDICTS = ("맞음", "약함", "틀린 연결", "무의미")
 ASSERT_RE = re.compile(r"assert|expect|verify|should|\.to(Be|Equal|Have|Contain|Throw)|isEqualTo|isTrue|isFalse"
                        r"|isNull|isNotNull|hasSize|contains|then\(|must|require\(|check\(", re.I)
 TEST_START_RE = re.compile(r"@Test\b|^\s*(it|test|testWidgets|describe|scenario)\s*\(|^\s*def test_|^\s*(async\s+)?fun\s|^\s*@ParameterizedTest")
+IMPORT_RE = re.compile(r"^\s*(import\b|from\s+\S+\s+import\b)")     # 줄머리 import 꼴은 단정 아님 (import { expect } … 등)
 
 
 def test_asserts(prof: Profile, loc: str, limit: int = 60) -> list[str]:
@@ -1888,7 +1889,7 @@ def test_asserts(prof: Profile, loc: str, limit: int = 60) -> list[str]:
     for i in range(start - 1, min(len(lines), start - 1 + limit)):
         if i > start + 1 and TEST_START_RE.search(lines[i]):
             break
-        if ASSERT_RE.search(lines[i]):
+        if ASSERT_RE.search(lines[i]) and not IMPORT_RE.match(lines[i]):
             out.append(f"{i + 1}: {lines[i].strip()}")
     return out
 

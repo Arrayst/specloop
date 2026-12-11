@@ -1301,6 +1301,30 @@ class AuditTest(unittest.TestCase):
         finally:
             r.close()
 
+    def test_import_lines_are_not_asserts(self):
+        """머리 주석 바로 아래 import 줄의 expect, assertThat 같은 낱말은 단정으로 세지 않는다(줄머리 import 꼴)."""
+        r = Repo()
+        try:
+            r.change()
+            r.write("server/src/test/LockTest.java",
+                    '@Test\nvoid lock() { // SCN-AUTH-0001\n  login(5);\n  assertThat(locked()).isTrue();\n}\n')
+            heads = {"server/src/test/web/lock.spec.js": "import { describe, expect, it } from 'vitest'",
+                     "server/src/test/web/LockUiTest.java": "import static org.assertj.core.api.Assertions.assertThat;",
+                     "server/src/test/web/test_lock_ui.py": "from helpers import assert_locked"}
+            for f, imp in heads.items():
+                r.write(f, f"// 서버가 잠금을 맡는다(LockTest SCN-AUTH-0001)\n{imp}\n")
+            r.junit(("SCN-AUTH-0001", "pass"))
+            out = r.run("tc", "--change", "add-login-lock", "--audit", "9", "--seed", "1").stdout
+            self.assertIn("단정 줄이 안 보이는 연결 3 (표본 밖 포함)", out)
+            for f in heads:
+                self.assertIn(f"  SCN-AUTH-0001 `{f}:1`", out)
+            doc = r.read(".specloop/tc-audit.md")
+            self.assertNotIn("2: import", doc)
+            self.assertNotIn("2: from helpers", doc)
+            self.assertIn("- `4: assertThat(locked()).isTrue();`", doc)                    # 진짜 단정은 그대로 보인다
+        finally:
+            r.close()
+
 
 class BaselineTest(unittest.TestCase):
     """도입 시점 기준선: 그 전 빚은 숫자로만, 새로 생긴 고아만 나열."""

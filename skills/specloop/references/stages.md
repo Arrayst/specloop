@@ -51,6 +51,7 @@
    - JUnit `@DisplayName("SCN-AUTH-0003 로그인 5회 실패 시 잠금")`, vitest `it('SCN-AUTH-0003 로그인 5회 실패 시 잠금', …)`, pytest `def test_scn_auth_0003…` + docstring에 ID
    - 시험이 스펙 집과 다른 저장소에 있으면 `tests` glob 이 그 저장소를 못 본다. 그 저장소에 멀티레포 프로필을 두거나 JUnit 결과만 `.specloop/results/` 로 가져온다([profile.md](profile.md) 「시험이 다른 저장소에 있을 때」).
 4. 정해지지 않은 것은 가정: 코드 `TODO(ASM-<id>-n): … | 되돌리기: …` + loop.md 가정 표 한 행.
+   - 근거가 새로 생겨 Requirement 나 Scenario 를 더하거나 고쳐야 하면 [build 중 스펙을 늘려야 할 때](#build-중-스펙을-늘려야-할-때)로 간다.
 5. 내부 구현 선택(agent 등급)은 loop.md 「결정 로그」에 한 줄.
 6. 수시로 `asm --change <id>`. 상한 초과·금지 경로 가정이면 즉시 멈추고 review로 넘어간다.
 7. 테스트를 돌리고 `tc --change <id> --write` → `check --stage build --change <id>`.

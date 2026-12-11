@@ -34,7 +34,7 @@
 2. `new <id> --title "<제목>" [--ref <트래커 키·링크>]`로 바퀴 기록을 붙인다. 브랜치가 없으면 id를 넣은 브랜치 이름을 제안(`feat/<id>` 등 프로젝트 규칙).
 3. 기획에서 관련 FRD·POL·MSG를 찾아 loop.md 「근거」에. Requirement마다 `근거: <기획 ID>` 줄.
 4. Scenario 머리줄에 ID: `#### Scenario: SCN-<영역>-<번호> <이름>`. 번호는 `trace` 출력의 「영역별 마지막 Scenario 번호」 다음.
-5. **새 capability를 만드는 델타면 `## Purpose`를 델타 맨 위에 쓴다**(50자 이상). 없으면 archive 뒤 기준본이 placeholder Purpose가 되어 `validate --strict`가 실패한다.
+5. **새 capability를 만드는 델타면 `## Purpose`를 델타 맨 위에 쓴다**(50자 이상, 이 capability가 무엇을 왜 하는지). OpenSpec archive는 이 절을 기준본으로 옮기지 않고 기준본 Purpose를 자리표시(`TBD - created by archiving change <id>. …`)로 만든다(OpenSpec 1.6.0에서 확인, `validate --strict`도 자리표시를 통과시킨다). 여기 쓴 문장은 review에서 같이 읽히고, 4. align 6번에서 기준본으로 옮긴다.
 6. loop.md 「Scenario」 표에 ID · 표면 · 자동/수동 · 화면(화면 동작이 있으면 `예` → build에서 TC 문서를 쓴다. 화면이 없으면 `아니오`).
 7. 스펙으로 옮기지 못한 문장 = 결정 필요. loop.md 「결정 필요」 표에 적고, 각 항목이 건드릴 파일로 `grade` 실행.
 8. **`forbidden` 등급 결정이 하나라도 있으면** 여기서 멈추고 A/B로 묻는다. 답을 받기 전엔 2단계로 가지 않는다.
@@ -92,11 +92,11 @@ start 를 끝낸 뒤(`loop.md` 단계가 이미 `1-start`) 새 근거가 생겨 
 3. 승인된 가정의 `TODO(ASM-…)` 줄 삭제, 가정 표 상태 갱신.
 4. loop.md 「반영 기록」에 한 행씩: 받은 것 → 고친 곳.
 5. Scenario가 바뀌었으면 TC 문서 단계를 다시 맞추고 `tc --change <id> --stamp <ID>`, 테스트도 바꾸고 실행 → `tc --change <id> --write`.
-6. 같은 브랜치에서 `openspec archive <id> --yes`(프로필 `archive = "after_merge"`면 건너뛰고 QA 뒤 따로) → `openspec/specs/` 반영 확인. loop.md·review.md·tc.md·`tc/`도 같이 옮겨진다.
+6. 같은 브랜치에서 `openspec archive <id> --yes`(프로필 `archive = "after_merge"`면 건너뛰고 QA 뒤 따로) → `openspec/specs/` 반영 확인. loop.md·review.md·tc.md·`tc/`도 같이 옮겨진다. 새 capability면 기준본 `## Purpose`의 자리표시(TBD) 줄을 델타 `## Purpose` 문장(1단계 5번)으로 바꿔 archive 커밋에 같이 넣는다. OpenSpec이 옮겨 주지 않는다(`after_merge`로 따로 archive할 때도 같다).
 7. `check --change <id> --results <결과 glob>` (merge 기준). 실패하면 고치고 다시. 같은 관문이 3번 연속 실패하면 원인과 함께 보고하고 멈춘다.
 8. 쓸데없는 실패(검사가 틀린 경우)는 loop.md 측정 표에 적는다. 검사 스크립트는 고치지 않는다.
 
-**끝 조건:** (검사) 모든 질문에 답 · 「반영 기록」 행 수 ≥ 답·의견 수 · 「스펙·기획 반영 제안」 승인 칸이 다 참 · archive 됨(`after_merge`면 빼고) · 자동 TC 통과. `check` 통과. → `stage <id> 4-align`
+**끝 조건:** (검사) 모든 질문에 답 · 「반영 기록」 행 수 ≥ 답·의견 수 · 「스펙·기획 반영 제안」 승인 칸이 다 참 · archive 됨(`after_merge`면 빼고) · 이 바퀴의 archive가 만든 기준본 Purpose가 자리표시(TBD) 아님 · 자동 TC 통과. `check` 통과. → `stage <id> 4-align`
 
 ## 5. close — 닫기
 

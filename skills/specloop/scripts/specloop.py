@@ -457,6 +457,22 @@ def set_field(text: str, name: str, value: str) -> str:
     return re.sub(rf"^- {re.escape(name)}:[^\r\n]*", f"- {name}: {value}", text, count=1, flags=re.M)
 
 
+PLACEHOLDER_PURPOSE_RE = re.compile(r"^TBD - created by archiving change (\S+?)\.(?:\s|$)", re.M)
+
+
+def placeholder_purpose(spec_text: str) -> str | None:
+    """기준본 「## Purpose」가 OpenSpec archive 의 자리표시(TBD) 그대로면 그 자리표시를 만든 change id.
+    OpenSpec archive 는 새 capability 기준본을 이 자리표시로 만들고 델타의 Purpose 를 옮기지 않으며,
+    validate --strict 도 통과시킨다 (OpenSpec 1.6.0 에서 확인)."""
+    m = PLACEHOLDER_PURPOSE_RE.search(section(spec_text, "Purpose"))
+    return m[1] if m else None
+
+
+def placeholder_purpose_msg(rel: str) -> str:
+    return (f"기준본 {rel} 의 Purpose 가 OpenSpec 자리표시(TBD) 그대로다. archive 는 델타의 ## Purpose 를 옮기지 않는다: "
+            "그 문장으로 바꿔 archive 커밋에 같이 넣는다 (stages.md 4. align 6번)")
+
+
 def section(text: str, heading: str) -> str:
     """`## <heading>` 으로 시작하는 절의 본문 (다음 `## ` 전까지). 머리줄은 앞부분만 맞으면 된다."""
     lines, out, inside = text.replace("\r\n", "\n").split("\n"), [], False
@@ -1510,6 +1526,10 @@ def stage_gaps(prof: Profile, cid: str, code: str, results: list[str] | None) ->
                 gaps.append(f"승인 칸이 빈 반영 제안: {r.get('대상', '')} — {r.get('무엇을 바꾸나', '')}")
         if not archived and prof.archive == "same_pr":
             gaps.append(f"아직 archive 안 됨 (openspec archive {cid} --yes)")
+        if archived and (d / "specs").is_dir():   # 이 바퀴의 archive 가 만든 자리표시만 (옛 기준본 것은 제외)
+            for cap in sorted(p.name for p in (d / "specs").iterdir() if p.is_dir()):
+                if placeholder_purpose(read_text(prof.openspec / "specs" / cap / "spec.md") or "") == cid:
+                    gaps.append(placeholder_purpose_msg(f"{prof.openspec_rel}/specs/{cap}/spec.md"))
         tc_gaps(allow_manual_wait=True)
     elif code == "5-close":
         pr = field(loop, "브랜치·PR") + " " + field(section(loop, "닫기"), "관련 PR")
@@ -1972,6 +1992,12 @@ def cmd_check(prof: Profile, a) -> int:
             touched_base = any(f.startswith(osp + "specs/") for f in files)
             if touched_delta and not touched_base and not active:
                 g1.append("스펙 변경분이 있는데 기준본 openspec/specs/ 변경이 없다")
+        # 이번 diff 에서 archive 한 change 가 기준본에 남긴 자리표시 Purpose (archive 시점과 상관없이 본다)
+        archived_now = {m[1] for f in files if (m := re.match(rf"^{re.escape(osp)}changes/archive/\d{{4}}-\d{{2}}-\d{{2}}-([^/]+)/", f))}
+        for f in files:
+            if archived_now and re.match(rf"^{re.escape(osp)}specs/[^/]+/spec\.md$", f) \
+                    and placeholder_purpose(read_text(prof.root / f) or "") in archived_now:
+                g1.append(placeholder_purpose_msg(f))
         if not a.no_openspec:
             if prof.validate == "all":
                 targets = [["--all"]]

@@ -843,16 +843,36 @@ def rel_or_abs(root: Path, f: Path) -> str:
         return f.as_posix()
 
 
-def load_results(root: Path, globs: list[str]) -> list[dict]:
+BAD_RESULT_HINT = "읽지 않고 건너뛰었다. 결과를 만든 명령의 출력을 확인한다"
+
+
+def bad_result_notes(count: dict) -> list[str]:
+    """읽지 못한 결과 파일마다 경고 한 줄. 판정은 바꾸지 않는다 (그 파일이 없을 때와 같다)."""
+    return [f"결과 파일 {f}: {why} — {BAD_RESULT_HINT}" for f, why in count.get("bad_results", [])]
+
+
+def load_results(root: Path, globs: list[str], bad: list[tuple[str, str]] | None = None) -> list[dict]:
+    """bad: 읽지 못한 결과 파일 (경로, 이유) 를 여기에 더한다. 빈 파일, XML 로 안 읽힘, testcase 0개."""
     cases = []
+    bad = [] if bad is None else bad
     rel_globs = [g for g in globs if not is_abs_glob(g)]
     files = [root / f for f in xml_files(root) if match_any(f, rel_globs)] if rel_globs else []
     for g in (g for g in globs if is_abs_glob(g)):
         files += sorted(Path(p) for p in globmod.glob(g.replace("\\", "/"), recursive=True) if p.endswith(".xml"))
     for f in files:
         try:
+            if f.stat().st_size == 0:
+                bad.append((rel_or_abs(root, f), "빈 파일"))
+                continue
             tree = ET.parse(f)
-        except (ET.ParseError, OSError):
+        except ET.ParseError as e:
+            bad.append((rel_or_abs(root, f), f"XML 로 읽히지 않음 ({e})"))
+            continue
+        except OSError as e:
+            bad.append((rel_or_abs(root, f), f"열 수 없음 ({e.strerror or e})"))
+            continue
+        if next(tree.iter("testcase"), None) is None:
+            bad.append((rel_or_abs(root, f), "testcase 0개"))
             continue
         for tc in tree.iter("testcase"):
             st = "pass"
@@ -1208,7 +1228,8 @@ def link_tests(prof: Profile, rows: dict[str, dict], rglobs: list[str],
         for n, line in enumerate(t.split("\n"), 1):
             for sid in dict.fromkeys(m[1] for m in any_id.finditer(line)):
                 hits.setdefault(sid, []).append(f"{f}:{n}")
-    cases = load_results(prof.root, rglobs) if rglobs else []
+    bad: list[tuple[str, str]] = []
+    cases = load_results(prof.root, rglobs, bad) if rglobs else []
     count = {"pass": 0, "fail": 0, "unrun": 0, "missing": 0, "human": 0}
     for sid, row in sorted(rows.items()):
         row["tests"], row["evidence"] = hits.get(sid, []), []
@@ -1244,6 +1265,7 @@ def link_tests(prof: Profile, rows: dict[str, dict], rglobs: list[str],
             row["result"] = "통과"; count["pass"] += 1
     count["cases"] = len(cases)
     count["result_files"] = sorted({c["source"] for c in cases})
+    count["bad_results"] = sorted(set(bad))
     return count
 
 
@@ -1474,15 +1496,21 @@ def review_items(review: str) -> tuple[list[tuple[str, str]], list[str]]:
     return qs, opinions
 
 
-def stage_gaps(prof: Profile, cid: str, code: str, results: list[str] | None) -> list[str]:
-    """그 단계의 끝 조건 중 못 채운 것. 기계로 확인할 수 있는 것만 본다 (references/stages.md 「끝 조건」)."""
+def stage_gaps(prof: Profile, cid: str, code: str, results: list[str] | None,
+               notes: list[str] | None = None) -> list[str]:
+    """그 단계의 끝 조건 중 못 채운 것. 기계로 확인할 수 있는 것만 본다 (references/stages.md 「끝 조건」).
+
+    notes: 끝 조건은 아니지만 보여 줄 주의 (읽지 못한 결과 파일). 여기에 더한다.
+    """
     d, archived = change_dir(prof, cid)
     loop = read_text(d / LOOP) or ""
     gaps: list[str] = []
 
     def tc_gaps(allow_manual_wait: bool) -> None:
-        rows, _, problems = tc_matrix(prof, cid, results)
+        rows, count, problems = tc_matrix(prof, cid, results)
         gaps.extend(problems)
+        if notes is not None:
+            notes.extend(n for n in bad_result_notes(count) if n not in notes)
         doc_errs, _ = tc_doc_gaps(rows)          # 막힘은 수동 대기처럼 기다릴 수 있다
         gaps.extend(doc_errs)
         for r in rows:
@@ -1554,11 +1582,14 @@ def cmd_stage(prof: Profile, a) -> int:
         raise UsageError(f"바퀴 기록이 없다: {a.change}")
     if a.stage not in NEXT:
         raise UsageError(f"단계는 {', '.join(NEXT)} 중 하나")
-    gaps = stage_gaps(prof, a.change, a.stage, a.results)
+    notes: list[str] = []
+    gaps = stage_gaps(prof, a.change, a.stage, a.results, notes)
     if gaps:
         print(f"{a.change}: {a.stage} 끝 조건 중 못 채운 것 {len(gaps)}")
         for g in gaps:
             print(f"  - {g}")
+    for n in notes:
+        print(f"주의: {n}")
     if a.check:
         print("끝 조건 충족" if not gaps else "(--check: 기록하지 않음)")
         return 1 if gaps else 0
@@ -1700,6 +1731,8 @@ def tc_docs(prof: Profile, cid: str, d: Path, a) -> None:
 def result_note(prof: Profile, count: dict) -> str:
     """결과 파일이 언제 것인지 — 일부만 다시 돌려 덮인 「미실행」과 진짜 미실행을 가리게."""
     files = count.get("result_files", [])
+    if not files and count.get("bad_results"):
+        return f"읽은 결과 파일 없음 — 위 경고의 파일 {len(count['bad_results'])}개를 읽지 못했다"
     if not files:
         cmds = [f"{s.get('name')}: {s['test']}" for s in prof.surfaces if s.get("test")]
         return ("결과 파일 없음 — JUnit XML 을 만드는 명령으로 돌리고 --results 로 준다"
@@ -1746,6 +1779,8 @@ def cmd_tc(prof: Profile, a) -> int:
             print(f"  TC 문서: {e}")
         for p in problems:
             print(f"  문제: {p}")
+        for n in bad_result_notes(count):
+            print(f"  경고: {n}")
         print("  " + result_note(prof, count))
         if any(r["result"].startswith("테스트 없음") for r in rows):
             dead = [n for n, (nf, ni) in surface_id_tests(prof).items() if nf and not ni]
@@ -2040,6 +2075,7 @@ def cmd_check(prof: Profile, a) -> int:
                 count[k] = count.get(k, 0) + v if k != "cases" else max(count.get(k, 0), v)
         rows += crows
         errors += [f"{tag} {p}" for p in problems]
+        warns += [w for w in (f"G3 {n}" for n in bad_result_notes(ccount)) if w not in warns]
         doc_errs, doc_waits = tc_doc_gaps(crows)
         errors += [f"{tag} {e}" for e in doc_errs]
         soft += [f"{tag} {w}" for w in doc_waits]

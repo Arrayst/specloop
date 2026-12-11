@@ -754,6 +754,68 @@ class ResultsPathTest(unittest.TestCase):
             r.close(); out_dir.cleanup()
 
 
+class UnreadableResultsTest(unittest.TestCase):
+    """결과 파일이 비었거나, XML 로 안 읽히거나, testcase 가 0개면 읽지 않고 건너뛰되 그 파일과 이유를 경고로 보인다.
+    판정(결과 없음, 미실행, 종료 코드)은 그 파일이 없을 때와 같다."""
+
+    BAD = {"빈 파일": "", "XML 로 읽히지 않음": "<testsuite><testcase name=", "testcase 0개": "<testsuite tests=\"0\"/>"}
+
+    def setUp(self):
+        self.r = Repo()
+        self.r.change()
+        self.r.write("server/src/test/LockTest.java", 'a("SCN-AUTH-0001") b("SCN-AUTH-0002")\n')
+
+    def tearDown(self):
+        self.r.close()
+
+    def bad(self, body: str) -> str:
+        self.r.write("server/build/TEST-lock.xml", body)
+        return "server/build/TEST-lock.xml"
+
+    def test_tc_warns_each_unreadable_file_with_reason(self):
+        for reason, body in self.BAD.items():
+            with self.subTest(reason=reason):
+                f = self.bad(body)
+                res = self.r.run("tc", "--change", "add-login-lock", "--write")
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertIn(f"결과 파일 {f}: {reason}", res.stdout)
+                self.assertIn("결과를 만든 명령의 출력을 확인", res.stdout)
+                self.assertIn("결과 없음\tSCN-AUTH-0001", res.stdout)     # 판정은 그대로
+
+    def test_good_file_still_read_next_to_bad_one(self):
+        self.r.write(".specloop/results/broken.xml", "")
+        self.r.junit(("SCN-AUTH-0001", "pass"), ("SCN-AUTH-0002", "pass"))
+        out = self.r.run("tc", "--change", "add-login-lock").stdout
+        self.assertIn("통과 2", out)
+        self.assertIn("결과 파일 .specloop/results/broken.xml: 빈 파일", out)
+
+    def test_absolute_results_glob_bad_file_warns(self):
+        out_dir = tempfile.TemporaryDirectory()
+        try:
+            Path(out_dir.name, "TEST-lock.xml").write_text("", encoding="utf-8")
+            g = Path(out_dir.name).as_posix() + "/*.xml"
+            out = self.r.run("tc", "--change", "add-login-lock", "--results", g).stdout
+            self.assertIn(f"결과 파일 {Path(out_dir.name).as_posix()}/TEST-lock.xml: 빈 파일", out)
+        finally:
+            out_dir.cleanup()
+
+    def test_stage_and_check_warn_without_changing_verdict(self):
+        loop = "openspec/changes/add-login-lock/loop.md"
+        self.r.write(loop, self.r.read(loop).replace("- 단계: 0-new", "- 단계: 1-start"))
+        before_stage = self.r.run("stage", "add-login-lock", "2-build", "--check")
+        before_check = self.r.run("check", "--change", "add-login-lock", "--stage", "build", "--no-openspec")
+        f = self.bad("")
+        stage = self.r.run("stage", "add-login-lock", "2-build", "--check")
+        self.assertEqual(stage.returncode, before_stage.returncode)
+        self.assertIn(f"주의: 결과 파일 {f}: 빈 파일", stage.stdout)
+        self.assertEqual(stage.stdout.replace(f"주의: 결과 파일 {f}: 빈 파일", "").count("\n  - "),
+                         before_stage.stdout.count("\n  - "))                # 못 채운 것 수는 그대로
+        check = self.r.run("check", "--change", "add-login-lock", "--stage", "build", "--no-openspec")
+        self.assertEqual(check.returncode, before_check.returncode)
+        self.assertIn(f"주의: G3 결과 파일 {f}: 빈 파일", check.stdout)
+        self.assertNotIn(f"위반: G3 결과 파일", check.stdout)
+
+
 class OutsideRepoGlobTest(unittest.TestCase):
     """표면 tests, behavior glob 은 저장소 안 파일만 본다. 밖(`../` 나 절대 경로)을 가리키면 조용히 0건이 되므로 doctor 가 알린다.
     results 는 절대 경로는 읽지만 `../` 로 시작하는 상대 glob 은 0건이라 같이 알린다(절대 경로는 정상이라 알리지 않는다)."""

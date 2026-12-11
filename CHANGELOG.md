@@ -51,6 +51,7 @@
 - loop.md 「Scenario」 표에 `화면` 칸 (`| ID | 표면 | 자동/수동 | 화면 | 메모 |`). 칸이 없는 기존 표는 TC 문서를 요구하지 않는다(수동 제외)
 
 ### 고침
+- 결과 파일이 비었거나(앞 명령이 실패해도 빈 파일이 남는다) XML 로 안 읽히거나 testcase 가 0개면 아무 말 없이 건너뛰어 「결과 없음」만 보이던 것: `tc`, `stage`, `check` 가 그 파일 경로와 이유를 경고로 보인다. 통과, 실패 판정은 그대로
 - 새 capability 를 archive 하면 기준본 Purpose 가 OpenSpec 자리표시(TBD)로 남는데(OpenSpec 은 델타의 Purpose 를 옮기지 않고 `validate --strict` 도 통과시킨다) stages.md 1단계 5번이 「델타에 쓰면 된다」고 안내하고 검사도 조용히 넘기던 것: 1단계 5번 설명을 바로잡고, 4. align 6번에 기준본으로 옮기라는 안내, `stage <id> 4-align` 끝 조건과 `check` G1 이 이번에 archive 한 change 가 남긴 자리표시 Purpose 를 잡는다(다른 change 가 남긴 옛 자리표시는 안 잡음)
 - archive 커밋, push, PR 생성 뒤 `stage <id> 5-close` 가 PR 번호가 없다며 막힐 때 무엇을 할지 안내가 없던 것: stages.md 5. close 7번(PR 을 만든 뒤 번호를 적고 stage 를 부르며, 단계 기록과 함께 커밋 하나로 같은 PR 브랜치에 push, push 뒤 커밋을 막는 저장소는 `--check` 로 확인만)과 끝 조건 메시지에 같은 안내. 검사는 그대로
 - 화면이 없는 수동 Scenario(채점 스크립트, 명령줄 도구)의 TC 문서를 Given/When/Then 으로 억지로 맞춰야 하던 것: 규칙은 이미 허용했는데 안내가 화면 말뿐이었다. core.md 「TC 문서」에 시험자가 터미널에서 하는 일을 조작으로 쓰라고 적고, `tc --scaffold` 뼈대가 그 Scenario(`수동` + 화면 칸이 `아니오` 같은 부정값)에는 터미널 명령이나 장비 조작을 쓰라고 안내한다. 화면 칸이 비었거나 칸 없는 옛 표의 수동은 전과 같이 화면 안내. 검사는 그대로

@@ -55,6 +55,7 @@
 5. 내부 구현 선택(agent 등급)은 loop.md 「결정 로그」에 한 줄.
 6. 수시로 `asm --change <id>`. 상한 초과·금지 경로 가정이면 즉시 멈추고 review로 넘어간다.
 7. 테스트를 돌리고 `tc --change <id> --write` → `check --stage build --change <id>`.
+   - 시험을 여러 번에 나눠 돌리면 다음 실행이 앞 결과를 지울 수 있다(예: Gradle 은 결과 폴더를 새로 쓰고, `--outputFile` 이나 `> 파일` 로 같은 이름에 쓰면 덮인다). 그러면 앞 실행의 Scenario 가 「미실행」으로 나온다. 실행마다 결과 XML 을 겹치지 않는 이름으로 `.specloop/results/` 아래(늘 읽는 곳)에 옮겨 쌓거나, 쌓아 둔 자리를 `--results` 나 프로필 `results` 로 준다. 덮였는지는 `tc` 의 「결과 파일 n개, 시각」 줄로 본다.
 
 **끝 조건:** (검사) 자동 TC가 전부 통과(테스트 없음·실패·미실행·결과 없음 0, 수동은 대기 가능) · 필요한 TC 문서가 다 있고 형식 오류·낡음 0(막힘은 대기 가능) · `asm` 위반 0. `check --stage build` 통과. → `stage <id> 2-build`
 

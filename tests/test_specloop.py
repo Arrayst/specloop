@@ -840,6 +840,33 @@ class ArchiveAfterMergeTest(unittest.TestCase):
             r.close()
 
 
+class CloseAfterArchiveTest(unittest.TestCase):
+    """archive 커밋, push, PR 생성 뒤 close: PR 번호는 PR 을 만든 뒤에야 생긴다."""
+
+    def test_close_needs_pr_written_after_pr_and_one_more_commit(self):
+        r = Repo()
+        try:
+            r.change("add-login-lock")
+            r.commit()
+            (r.root / "openspec/changes/add-login-lock").rename(
+                r.root / "openspec/changes/archive/2026-12-11-add-login-lock")
+            r.commit()                                                   # archive 커밋 뒤 push, PR 생성
+            res = r.run("stage", "add-login-lock", "5-close")
+            self.assertEqual(res.returncode, 1, res.stdout)
+            self.assertIn("PR 링크·번호가 loop.md", res.stdout)
+            self.assertIn("PR 을 만든 뒤", res.stdout)                   # 무엇을 하면 되는지 안내
+            self.assertIn("커밋 하나", res.stdout)
+            p = "openspec/changes/archive/2026-12-11-add-login-lock/loop.md"
+            r.write(p, r.read(p).replace("- 브랜치·PR: ", "- 브랜치·PR: feature !793"))
+            res = r.run("stage", "add-login-lock", "5-close")
+            self.assertEqual(res.returncode, 0, res.stdout)
+            self.assertIn("- 단계: 5-close", r.read(p))                  # archive 된 loop.md 를 고친다
+            st = subprocess.run(["git", "status", "--short"], cwd=r.root, capture_output=True, text=True).stdout
+            self.assertIn("loop.md", st)                                 # 닫기는 PR 브랜치에 커밋 하나 더
+        finally:
+            r.close()
+
+
 class LegacyChangesTest(unittest.TestCase):
     """스펙이 진행 중 change 안에 사는 저장소: 옛 change 를 고쳐도 G1 아카이브 누락에 안 걸린다."""
 

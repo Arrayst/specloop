@@ -1514,7 +1514,9 @@ def stage_gaps(prof: Profile, cid: str, code: str, results: list[str] | None) ->
     elif code == "5-close":
         pr = field(loop, "브랜치·PR") + " " + field(section(loop, "닫기"), "관련 PR")
         if not re.search(r"https?://|[#!]\d+", pr):
-            gaps.append("PR 링크·번호가 loop.md 「브랜치·PR」이나 「닫기」에 없다")
+            gaps.append("PR 링크·번호가 loop.md 「브랜치·PR」이나 「닫기」에 없다 "
+                        "(PR 을 만든 뒤 적고 다시 부른다. 이 명령이 고친 단계 기록과 함께 PR 브랜치에 커밋 하나로 push, "
+                        "stages.md 5. close)")
     name = next((k for k, v in STAGES.items() if v == code), None)
     if name:
         st = hook_state(loop)

@@ -1276,6 +1276,31 @@ class AuditTest(unittest.TestCase):
         finally:
             r.close()
 
+    def test_link_without_asserts_is_flagged(self):
+        """다른 시험이 맡는 ID 를 파일 머리 주석에 적으면 그 파일도 이어진다. 연결과 판정은 그대로, 감사가 따로 알린다."""
+        r = Repo()
+        try:
+            r.change()
+            r.write("server/src/test/LockTest.java",
+                    '@Test\nvoid lock() { // SCN-AUTH-0001\n  login(5);\n  assertThat(locked()).isTrue();\n}\n')
+            r.write("server/src/test/web/lock.spec.js",
+                    "// 서버가 잠금을 맡는다(LockTest SCN-AUTH-0001)\nimport { test } from 'x';\n\n"
+                    "test('잠금 화면', async () => {\n  await expect(page.locator('b')).toBeVisible();\n});\n")
+            r.junit(("SCN-AUTH-0001", "pass"))
+            out = r.run("tc", "--change", "add-login-lock", "--audit", "1", "--seed", "1").stdout
+            self.assertIn("새 표본 1 (연결 쌍 2 · 이미 표에 0)", out)                       # 연결은 그대로 2쌍
+            self.assertIn("단정 줄이 안 보이는 연결 1 (표본 밖 포함)", out)                   # 뽑히지 않아도 알린다
+            self.assertIn("  SCN-AUTH-0001 `server/src/test/web/lock.spec.js:1`", out)
+            self.assertNotIn("LockTest.java:2`\n", out.split("단정 줄이")[1])
+            r.run("tc", "--change", "add-login-lock", "--audit", "5", "--seed", "1")
+            doc = r.read(".specloop/tc-audit.md")
+            self.assertIn("| SCN-AUTH-0001 | `server/src/test/web/lock.spec.js:1` |  | 단정 줄 없음 |", doc)
+            self.assertIn("| SCN-AUTH-0001 | `server/src/test/LockTest.java:2` |  |  |", doc)     # 판정 칸은 비워 둔다
+            self.assertIn("ID 를 적은 줄: `1: // 서버가 잠금을 맡는다(LockTest SCN-AUTH-0001)`", doc)
+            self.assertIn("표본 감사 2 · 판정 0", r.run("tc", "--change", "add-login-lock").stdout)
+        finally:
+            r.close()
+
 
 class BaselineTest(unittest.TestCase):
     """도입 시점 기준선: 그 전 빚은 숫자로만, 새로 생긴 고아만 나열."""

@@ -1893,6 +1893,14 @@ def test_asserts(prof: Profile, loc: str, limit: int = 60) -> list[str]:
     return out
 
 
+def id_line(prof: Profile, loc: str) -> str:
+    """file:line 의 그 줄(Scenario ID 를 적은 줄) 원문."""
+    f, _, n = loc.rpartition(":")
+    lines = (read_text(prof.root / f) or "").split("\n")
+    i = int(n) if n.isdigit() else 0
+    return f"{i}: {lines[i - 1].strip()}" if 0 < i <= len(lines) else loc
+
+
 def audit_thens(prof: Profile, r: dict) -> list[str]:
     """Scenario 의 「그러면」 절. 정본이 기획(plan)이면 기획 문서 본문에서, both 면 둘 다(기획 쪽에 표시)."""
     spec = [x for k, x in spec_parts(r.get("body", [])) if k == "THEN"]
@@ -1926,7 +1934,8 @@ def cmd_audit(prof: Profile, cids: list[str], n: int, seed: int | None, results:
     pairs = audit_pairs(prof, cids, results)
     fresh = sorted(k for k in pairs if k not in keep)
     pick = random.Random(seed).sample(fresh, min(n, len(fresh)))
-    rows = list(keep.items()) + [(k, {"판정": "", "메모": ""}) for k in sorted(pick)]
+    bare = {k for k in pairs if not test_asserts(prof, k[1])}     # 단정 줄이 안 보이는 연결 (다른 시험을 가리키는 주석 등)
+    rows = list(keep.items()) + [(k, {"판정": "", "메모": "단정 줄 없음" if k in bare else ""}) for k in sorted(pick)]
     lines = ["# 표본 감사 — Scenario 「그러면」 ↔ 테스트 단정", "",
              f"`specloop tc --audit` 가 연결된 (Scenario, 테스트) 쌍에서 뽑았다. 판정 칸에 {' · '.join(AUDIT_VERDICTS)} 중 하나를 적는다.",
              "약함: 그러면 절 일부만 확인(「그리고」 누락), 부재만 확인, mock 호출만 확인 등. 다음 `tc`·`check` 가 이 표를 센다.",
@@ -1939,11 +1948,19 @@ def cmd_audit(prof: Profile, cids: list[str], n: int, seed: int | None, results:
         pr = pairs.get((sid, loc))
         lines.append(f"### {sid} — `{loc}`" + (f" ({pr['change']} · {pr['result']})" if pr else " (지금은 연결 없음)"))
         if pr:
+            lines.append(f"ID 를 적은 줄: `{id_line(prof, loc)}`")
             lines += ["그러면:"] + [f"- {x}" for x in pr["thens"] or ["(스펙 본문에 THEN 없음)"]]
             lines += ["단정:"] + [f"- `{x}`" for x in test_asserts(prof, loc) or ["(단정으로 보이는 줄 없음)"]]
         lines.append("")
     write_utf8(out, "\n".join(lines))
     print(f"표본 감사: {out} · 새 표본 {len(pick)} (연결 쌍 {len(pairs)} · 이미 표에 {len(keep)})")
+    if bare:
+        print(f"단정 줄이 안 보이는 연결 {len(bare)} (표본 밖 포함) — ID 가 다른 시험을 가리키는 주석에만 있으면"
+              " 그 주석에서 ID 를 지운다(지우기 전까지 이 파일도 그 Scenario 의 시험으로 이어진다). 표본에 있으면 「틀린 연결」로 판정:")
+        for sid, loc in sorted(bare)[:10]:
+            print(f"  {sid} `{loc}`")
+        if len(bare) > 10:
+            print(f"  … 외 {len(bare) - 10}")
     note = audit_note(prof)
     if note:
         print(note)

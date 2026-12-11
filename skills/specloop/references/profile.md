@@ -80,7 +80,7 @@ legacy_changes = []        # 스펙을 openspec/specs/ 가 아니라 아직 안 
 - `results`(와 `--results`)는 저장소 루트 기준 glob이지만, **절대 경로**(`C:/…`, `//host/…` UNC, `/…`)면 그대로 읽는다. 저장소 밖(WSL 홈·CI 산출물)에 결과가 생기면 절대 경로로, PC마다 다르면 `profile.local.toml`에.
 - glob: `**`는 여러 폴더, `*`는 한 폴더 안. 경로 구분은 `/`.
 - `.specloop/results/**/*.xml`은 `results`에 안 적어도 늘 결과로 읽는다. E2E 실행기·팩이 JUnit을 여기에 둔다. `.gitignore`에 넣는다.
-- 시험을 여러 번에 나눠 돌리면 러너가 앞 실행의 결과를 지우거나 덮을 수 있다. 실행마다 결과를 겹치지 않는 이름으로 `.specloop/results/` 아래에 옮겨 쌓으면 앞 결과가 「미실행」으로 바뀌지 않는다([stages.md](stages.md) build 7번).
+- 시험을 여러 번에 나눠 돌리면 러너가 앞 실행의 결과를 지우거나 덮을 수 있다. 실행마다 결과를 다른 시험끼리 겹치지 않는 이름으로 `.specloop/results/` 아래에 옮겨 쌓으면 앞 결과가 「미실행」으로 바뀌지 않는다. 같은 시험을 다시 돌리면 그 시험의 앞 결과 파일은 지우거나 같은 이름으로 덮는다(앞 실패가 남으면 `tc` 가 그 Scenario 를 실패로 본다)([stages.md](stages.md) build 7번).
 - `doctor`가 프로필을 읽고 Python·OpenSpec CLI·경로·정규식·어댑터 파일·훅의 팩을 본다. 모르는 키와 표 안으로 잘못 들어간 최상위 키(`[tracker]` 아래 `nonfunctional` 등 — 읽히지 않는다)도 알린다. 등급별로 동작 파일의 몇 %인지 보여 주고, 절반 넘게 `forbidden`이면 경고한다.
 - `build`·`test`는 사람·에이전트가 읽는 참고 명령이다. 스크립트가 실행하지 않는다. WSL·컨테이너처럼 환경이 필요하면 그대로 적는다(`bash scripts/run-tests-in-wsl.sh`).
 - Python 3.11 이상. Windows에서 `python`이 스토어 바로가기로 걸리면 `py -3.11`로 실행한다.

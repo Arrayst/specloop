@@ -34,7 +34,7 @@
 2. `new <id> --title "<제목>" [--ref <트래커 키·링크>]`로 바퀴 기록을 붙인다. 브랜치가 없으면 id를 넣은 브랜치 이름을 제안(`feat/<id>` 등 프로젝트 규칙).
 3. 기획에서 관련 FRD·POL·MSG를 찾아 loop.md 「근거」에. Requirement마다 `근거: <기획 ID>` 줄.
 4. Scenario 머리줄에 ID: `#### Scenario: SCN-<영역>-<번호> <이름>`. 번호는 `trace` 출력의 「영역별 마지막 Scenario 번호」 다음.
-   - **기준본 Requirement를 `## MODIFIED`로 옮겼는데 기준본(`openspec/specs/<영역>/spec.md`)의 그 Requirement Scenario 머리줄에 ID가 없으면**, 같은 브랜치에서 기준본의 그 머리줄도 델타 머리줄과 글자 그대로 같게 고친다(델타에서 붙인 ID를 기준본 머리줄에도 붙인다. 이름을 고쳤으면 그 이름도). OpenSpec archive는 MODIFIED 블록에 기준본 Scenario 이름이 글자 그대로 다 있어야 받는다. 이름 앞에 ID를 붙이는 것도 이름 바꿈이라 기준본 Scenario를 지우는 것으로 보고 「current spec contains scenario(s) not present in the modified block」으로 거부한다. 델타만 고쳐서 되는 길은 없다: `## RENAMED`는 Requirement 이름만 바꾸고 Scenario 이름은 그대로 비교하며, 같은 Requirement를 `## REMOVED`와 `## ADDED`에 함께 두면 archive가 거부한다(`--no-validate`로도. OpenSpec 1.6.0에서 확인). 검사는 없다(에이전트 지침): 빠뜨리면 4. align 6번의 archive가 위 문구로 멈춘다(아무 파일도 바뀌지 않는다).
+   - **기준본 Requirement를 `## MODIFIED`로 옮겼는데 기준본(`openspec/specs/<영역>/spec.md`)의 그 Requirement Scenario 머리줄에 ID가 없으면**, 같은 브랜치에서(프로필 `archive = "after_merge"`면 archive 하는 브랜치에서) 기준본의 그 머리줄도 델타 머리줄과 글자 그대로 같게 고친다(델타에서 붙인 ID를 기준본 머리줄에도 붙인다. 이름을 고쳤으면 그 이름도). OpenSpec archive는 MODIFIED 블록에 기준본 Scenario 이름이 글자 그대로 다 있어야 받는다. 이름 앞에 ID를 붙이는 것도 이름 바꿈이라 기준본 Scenario를 지우는 것으로 보고 「current spec contains scenario(s) not present in the modified block」으로 거부한다. 델타만 고쳐서 되는 길은 없다: `## RENAMED`는 Requirement 이름만 바꾸고 Scenario 이름은 그대로 비교하며, 같은 Requirement를 `## REMOVED`와 `## ADDED`에 함께 두면 archive가 거부한다(`--no-validate`로도. OpenSpec 1.6.0에서 확인). 검사는 없다(에이전트 지침): 빠뜨리면 4. align 6번의 archive가 위 문구로 멈춘다(아무 파일도 바뀌지 않는다).
 5. **새 capability를 만드는 델타면 `## Purpose`를 델타 맨 위에 쓴다**(50자 이상, 이 capability가 무엇을 왜 하는지). OpenSpec archive는 이 절을 기준본으로 옮기지 않고 기준본 Purpose를 자리표시(`TBD - created by archiving change <id>. …`)로 만든다(OpenSpec 1.6.0에서 확인, `validate --strict`도 자리표시를 통과시킨다). 여기 쓴 문장은 review에서 같이 읽히고, 4. align 6번에서 기준본으로 옮긴다.
 6. loop.md 「Scenario」 표에 ID · 표면 · 자동/수동 · 화면(화면 동작이 있으면 `예` → build에서 TC 문서를 쓴다. 화면이 없으면 `아니오`).
 7. 스펙으로 옮기지 못한 문장 = 결정 필요. loop.md 「결정 필요」 표에 적고, 각 항목이 건드릴 파일로 `grade` 실행.
@@ -56,7 +56,7 @@
 5. 내부 구현 선택(agent 등급)은 loop.md 「결정 로그」에 한 줄.
 6. 수시로 `asm --change <id>`. 상한 초과·금지 경로 가정이면 즉시 멈추고 review로 넘어간다.
 7. 테스트를 돌리고 `tc --change <id> --write` → `check --stage build --change <id>`.
-   - 시험을 여러 번에 나눠 돌리면 다음 실행이 앞 결과를 지울 수 있다(예: Gradle 은 결과 폴더를 새로 쓰고, `--outputFile` 이나 `> 파일` 로 같은 이름에 쓰면 덮인다). 그러면 앞 실행의 Scenario 가 「미실행」으로 나온다. 실행마다 결과 XML 을 겹치지 않는 이름으로 `.specloop/results/` 아래(늘 읽는 곳)에 옮겨 쌓거나, 쌓아 둔 자리를 `--results` 나 프로필 `results` 로 준다. 덮였는지는 `tc` 의 「결과 파일 n개, 시각」 줄로 본다.
+   - 시험을 여러 번에 나눠 돌리면 다음 실행이 앞 결과를 지울 수 있다(예: Gradle 은 결과 폴더를 새로 쓰고, `--outputFile` 이나 `> 파일` 로 같은 이름에 쓰면 덮인다). 그러면 앞 실행의 Scenario 가 「미실행」으로 나온다. 실행마다 결과 XML 을 다른 시험끼리 겹치지 않는 이름으로 `.specloop/results/` 아래(늘 읽는 곳)에 옮겨 쌓거나, 쌓아 둔 자리를 `--results` 나 프로필 `results` 로 준다. 같은 시험을 다시 돌리면 그 시험의 앞 결과 파일은 지우거나 같은 이름으로 덮는다(앞 실패가 남으면 `tc` 가 그 Scenario 를 실패로 본다). 덮였는지는 `tc` 의 「결과 파일 n개, 시각」 줄로 본다.
 
 **끝 조건:** (검사) 자동 TC가 전부 통과(테스트 없음·실패·미실행·결과 없음 0, 수동은 대기 가능) · 필요한 TC 문서가 다 있고 형식 오류·낡음 0(막힘은 대기 가능) · `asm` 위반 0. `check --stage build` 통과. → `stage <id> 2-build`
 

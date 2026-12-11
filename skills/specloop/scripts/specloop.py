@@ -1957,7 +1957,8 @@ def cmd_audit(prof: Profile, cids: list[str], n: int, seed: int | None, results:
     print(f"표본 감사: {out} · 새 표본 {len(pick)} (연결 쌍 {len(pairs)} · 이미 표에 {len(keep)})")
     if bare:
         print(f"단정 줄이 안 보이는 연결 {len(bare)} (표본 밖 포함) — ID 가 다른 시험을 가리키는 주석에만 있으면"
-              " 그 주석에서 ID 를 지운다(지우기 전까지 이 파일도 그 Scenario 의 시험으로 이어진다). 표본에 있으면 「틀린 연결」로 판정:")
+              " 그 주석에서 ID 를 지운다(지우기 전까지 이 파일도 그 Scenario 의 시험으로 이어진다). 표본에 있으면"
+              " 그 파일을 열어 단정이 정말 없을 때만 「틀린 연결」로 판정한다(이 검사가 못 읽는 단정 꼴일 수 있다):")
         for sid, loc in sorted(bare)[:10]:
             print(f"  {sid} `{loc}`")
         if len(bare) > 10:

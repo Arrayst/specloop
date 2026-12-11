@@ -51,6 +51,7 @@
 - loop.md 「Scenario」 표에 `화면` 칸 (`| ID | 표면 | 자동/수동 | 화면 | 메모 |`). 칸이 없는 기존 표는 TC 문서를 요구하지 않는다(수동 제외)
 
 ### 고침
+- 화면이 없는 수동 Scenario(채점 스크립트, 명령줄 도구)의 TC 문서를 Given/When/Then 으로 억지로 맞춰야 하던 것: 규칙은 이미 허용했는데 안내가 화면 말뿐이었다. core.md 「TC 문서」에 시험자가 터미널에서 하는 일을 조작으로 쓰라고 적고, `tc --scaffold` 뼈대가 그 Scenario(`수동` + 화면 아님)에는 터미널 명령을 쓰라고 안내한다. 검사와 규칙은 그대로
 - start 를 끝낸 뒤 build 중에 스펙을 늘려야 할 때(Requirement, Scenario 추가나 수정) 절차 안내가 없던 것: stages.md 「build 중 스펙을 늘려야 할 때」. 스펙 델타, loop.md 「Scenario」 표 행(없으면 TC 문서가 필요한 것으로 안 셈), `stage <id> 1-start --check`, `tc --scaffold`, `tc --stamp` 순서
 - 시험이 스펙 집과 다른 저장소에 있을 때: 표면 `tests`, `behavior` glob 이 `../` 나 절대 경로로 저장소 밖을 가리키면 조용히 0건이던 것을 `doctor`가 경고하고, 가는 길(시험 저장소에 멀티레포 프로필 / JUnit 결과만 `.specloop/results/`로)을 profile.md 「시험이 다른 저장소에 있을 때」에 적었다
 - 큰 저장소에서 `trace`·`asm`이 분 단위로 느리던 문제: 가정 찾기를 `git grep`으로 (큰 모노레포에서 117초 → 3초)

@@ -385,6 +385,56 @@ class TcDocTest(unittest.TestCase):
         self.assertIn("실패: G3 SCN-AUTH-0001 TC 문서 막힘: 테스트 계정을 만들 API 가 없다", res.stdout)
 
 
+class ScreenlessManualTcDocTest(unittest.TestCase):
+    """화면 없는 수동 Scenario(채점 스크립트, 명령줄 도구): TC 문서 조작은 시험자가 터미널에서 하는 일로 쓴다.
+
+    검사는 단계 낱말(Given, When, Then)과 근거 줄만 보고 조작의 말투는 보지 않는다. 뼈대가 화면 말만 안내하던 것을 고쳤다.
+    """
+
+    FEAT = "openspec/changes/add-login-lock/tc/SCN-AUTH-0001.feature"
+    TERMINAL = textwrap.dedent("""\
+        @SCN-AUTH-0001 {stamp}
+        Feature: add-login-lock
+
+          Scenario: SCN-AUTH-0001 lock after five failures
+            Given 영상 "walk_1.mp4" 와 정답 파일 "answers.json" 이 있다
+            When 터미널에서 "python score.py --split tune" 을 돌린다
+            # 근거: THEN 1
+            Then 출력의 통과 개수가 합격선 이상이다
+        """)
+
+    def setUp(self):
+        self.r = Repo()
+        self.r.change()
+
+    def tearDown(self):
+        self.r.close()
+
+    def scaffold(self, row: str) -> str:
+        self.r.scenario_row(row)
+        self.r.run("tc", "--change", "add-login-lock", "--scaffold")
+        return self.r.read(self.FEAT)
+
+    def test_skeleton_for_screenless_manual_points_to_terminal(self):
+        sk = self.scaffold("| SCN-AUTH-0001 | server | 수동 | 아니오 | |")
+        when = next(l for l in sk.split("\n") if l.strip().startswith("When"))
+        self.assertIn("터미널", when)
+        self.assertIn("시험자", when)
+        out = self.r.run("stage", "add-login-lock", "2-build", "--check").stdout
+        self.assertIn("빈칸이 남았다", out)                      # 힌트 문구도 채우기 전에는 통과하지 않는다
+
+    def test_skeleton_for_screen_scenario_unchanged(self):
+        self.assertNotIn("터미널", self.scaffold("| SCN-AUTH-0001 | server | 수동 | 예 | |"))
+
+    def test_terminal_command_steps_are_accepted(self):
+        self.scaffold("| SCN-AUTH-0001 | server | 수동 | 아니오 | |")
+        self.r.write(self.FEAT, self.TERMINAL.format(stamp="@spec-00000000"))
+        res = self.r.run("tc", "--change", "add-login-lock", "--stamp", "SCN-AUTH-0001")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        out = self.r.run("stage", "add-login-lock", "2-build", "--check").stdout
+        self.assertNotIn("TC 문서", out)
+
+
 class HookStageTest(unittest.TestCase):
     def setUp(self):
         self.r = Repo()

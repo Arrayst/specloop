@@ -72,6 +72,7 @@ NEXT = {   # 단계 = 마지막으로 끝낸 단계 → 다음 할 일
 }
 STAGES = {"start": "1-start", "build": "2-build", "review": "3-review", "align": "4-align", "close": "5-close"}
 HOOK_ON = re.compile(r"^(before|after):(start|build|review|align|close)$")
+STAGE_NAME = {v: k for k, v in STAGES.items()}   # stage 꼴(1-start) → hook 꼴(start). 둘 다 받는다
 HOOK_KINDS = ("run", "do", "skill")
 HOOK_LOG = "훅 기록"
 SAFE_VAL = re.compile(r"^[A-Za-z0-9._/\\#:@+=~-]*$")   # 셸 명령에 그대로 넣어도 되는 값
@@ -1580,8 +1581,9 @@ def cmd_stage(prof: Profile, a) -> int:
     d, _ = change_dir(prof, a.change)
     if not d or not (d / LOOP).exists():
         raise UsageError(f"바퀴 기록이 없다: {a.change}")
+    a.stage = STAGES.get(a.stage, a.stage)   # start 꼴도 받아 기록은 1-start 꼴로
     if a.stage not in NEXT:
-        raise UsageError(f"단계는 {', '.join(NEXT)} 중 하나")
+        raise UsageError(f"단계는 {', '.join(NEXT)} 중 하나 (번호 없는 {', '.join(STAGES)} 도 된다)")
     notes: list[str] = []
     gaps = stage_gaps(prof, a.change, a.stage, a.results, notes)
     if gaps:
@@ -1613,13 +1615,15 @@ def cmd_hook(prof: Profile, a) -> int:
     d, _ = change_dir(prof, a.change)
     if not d or not (d / LOOP).exists():
         raise UsageError(f"바퀴 기록이 없다: {a.change}")
-    when = a.when
+    pre, sep, name = a.when.rpartition(":")
+    when = pre + sep + STAGE_NAME.get(name, name)   # 1-start 꼴도 받아 start 꼴로
     if when in STAGES:
         ons = [f"before:{when}", f"after:{when}"]
     elif HOOK_ON.match(when):
         ons = [when]
     else:
-        raise UsageError(f"시점은 <단계> 또는 before:<단계>·after:<단계> (단계: {', '.join(STAGES)})")
+        raise UsageError(f"시점은 <단계> 또는 before:<단계>·after:<단계> "
+                         f"(단계: {', '.join(STAGES)} 또는 stage 와 같은 {', '.join(STAGES.values())})")
     p = d / LOOP
     loop = read_text(p) or ""
     hooks = [h for h in prof.hooks if h["on"] in ons]

@@ -57,6 +57,7 @@ specloop.py stage <change-id> <단계> [--check] [--force --why 이유] [--next 
 specloop.py hook <change-id> <단계|before:단계|after:단계> [--run [--yes] [--again]]
                  [--mark 이름 --result 통과|실패|건너뜀 [--note 메모]]
                                             훅 목록·실행·기록 (loop.md 「훅 기록」)
+                                            단계 이름은 hook, stage 모두 start 꼴과 1-start 꼴 둘 다 된다
 specloop.py hotfix <change-id> [--days N]   핫픽스 등록(사후 정리 기한)
 specloop.py grade [--base REF] [파일…]      바뀐 파일을 결정 등급으로 분류
 specloop.py asm [--change ID]               코드 속 TODO(ASM) ↔ loop.md 가정 표 대조

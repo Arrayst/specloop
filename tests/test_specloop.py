@@ -526,6 +526,29 @@ class HookStageTest(unittest.TestCase):
         self.assertEqual(res.returncode, 2)
         self.assertIn("셸 명령에 넣을 수 없다", res.stderr)
 
+    def test_hook_and_stage_take_both_stage_names(self):
+        # hook 은 stage 와 같은 1-start 꼴도, stage 는 hook 과 같은 start 꼴도 받는다 (기록 이름은 그대로)
+        out = self.r.run("hook", "add-login-lock", "2-build")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn("실행: my:apply", out.stdout)
+        self.assertIn("after:build: 3", out.stdout)
+        res = self.r.run("hook", "add-login-lock", "after:2-build", "--run")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertRegex(self.r.read(self.loop), r"\| ver \| 통과 \| exit 0 \|")
+        self.assertEqual(self.r.run("hook", "add-login-lock", "after:2-build", "--mark", "e2e",
+                                    "--result", "통과").returncode, 0)
+        self.assertEqual(self.r.run("hook", "add-login-lock", "before:5-close").returncode, 0)
+        res = self.r.run("stage", "add-login-lock", "build")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("- 단계: 2-build", self.r.read(self.loop))        # 기록은 번호 붙은 꼴
+        for bad in ("2-start", "before:9-build", "after:deploy"):
+            res = self.r.run("hook", "add-login-lock", bad)
+            self.assertEqual(res.returncode, 2, bad)
+            self.assertIn("1-start", res.stderr)                            # 두 꼴을 다 보여 준다
+        res = self.r.run("stage", "add-login-lock", "deploy")
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("build", res.stderr)
+
     def test_bad_hook_rejected(self):
         self.r.write(".specloop/profile.toml", PROFILE + '\n[[hooks]]\non = "after:deploy"\nrun = "x"\n')
         res = self.r.run("status")

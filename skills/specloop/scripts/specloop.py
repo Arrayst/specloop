@@ -1263,6 +1263,25 @@ def surface_id_tests(prof: Profile) -> dict[str, tuple[int, int]]:
     return out
 
 
+OUTSIDE_TAIL = {
+    "tests": "다른 저장소의 시험은 그 저장소에 프로필을 두거나(멀티레포), 결과를 JUnit XML 로 "
+             ".specloop/results/ 나 results 절대 경로에 둔다 (profile.md 「시험이 다른 저장소에 있을 때」)",
+    "behavior": "다른 저장소의 동작 파일은 그 저장소의 프로필(멀티레포)에서 본다 (profile.md 「시험이 다른 저장소에 있을 때」)",
+}
+
+
+def outside_repo_globs(prof: Profile) -> list[str]:
+    """표면 tests, behavior glob 은 저장소 안 파일(git 이 아는 것)만 본다. `../` 나 절대 경로는 조용히 0건이 된다."""
+    out = []
+    for s in prof.surfaces:
+        for key, tail in OUTSIDE_TAIL.items():
+            for g in s.get(key, []):
+                if is_abs_glob(g) or re.match(r"^\.\.(?:[\\/]|$)", g):
+                    out.append(f"표면 {s.get('name', '?')}: {key} glob '{g}' 는 저장소 밖을 가리킨다: "
+                               f"이 glob 은 저장소 안 파일만 봐서 0건이다. {tail}")
+    return out
+
+
 def cmd_doctor(prof: Profile, a) -> int:
     errs, warns = [], []
     print(f"프로필: {prof.name} · {prof.layout} · {prof.strength}"
@@ -1321,6 +1340,8 @@ def cmd_doctor(prof: Profile, a) -> int:
             errs.append(f"표면 {s.get('name')} 경로 없음: {r}")
         print(f"표면 {s.get('name')}: {s.get('root')}{'' if r.exists() else '  ← 경로 없음'}"
               f" · 동작 glob {len(s.get('behavior', []))} · 테스트 glob {len(s.get('tests', []))}")
+    for w in outside_repo_globs(prof):
+        warns.append(w)
     files = all_files(prof.root)
     for name, (nf, ni) in surface_id_tests(prof).items():
         print(f"표면 {name}: 테스트 파일 {nf} · Scenario ID 를 적은 파일 {ni}")

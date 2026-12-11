@@ -48,6 +48,7 @@
 1. `tasks.md` 순서대로 구현. 표면별로 프로필 `build`·`test` 명령 사용. 끝낸 task는 `- [x]`로.
 2. **TC 문서:** `tc --change <id> --scaffold` → 화면·수동 Scenario마다 `tc/<ID>.feature` 뼈대. 스펙 문장을 준비·조작·확인 단계로 구체화한다([core.md](core.md) 「TC 문서」). 스펙에 없는 기대값이 필요하면 `# 근거: 정책 필요`로 두고 review 질문으로.
 3. **TC 구축:** `tc --change <id>`로 테스트 없는 Scenario와 그 WHEN/THEN을 본다. Scenario마다 테스트를 쓰고 이름이나 주석에 ID를 적는다. TC 문서가 있으면 그 단계를 따라 쓴다.
+   - 시험이 스펙 집과 다른 저장소에 있으면 `tests` glob 이 그 저장소를 못 본다. 그 저장소에 멀티레포 프로필을 두거나 JUnit 결과만 `.specloop/results/` 로 가져온다([profile.md](profile.md) 「시험이 다른 저장소에 있을 때」).
    - JUnit `@DisplayName("SCN-AUTH-0003 로그인 5회 실패 시 잠금")`, vitest `it('SCN-AUTH-0003 로그인 5회 실패 시 잠금', …)`, pytest `def test_scn_auth_0003…` + docstring에 ID
 4. 정해지지 않은 것은 가정: 코드 `TODO(ASM-<id>-n): … | 되돌리기: …` + loop.md 가정 표 한 행.
 5. 내부 구현 선택(agent 등급)은 loop.md 「결정 로그」에 한 줄.

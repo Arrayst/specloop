@@ -668,6 +668,32 @@ class ResultsPathTest(unittest.TestCase):
             r.close(); out_dir.cleanup()
 
 
+class OutsideRepoGlobTest(unittest.TestCase):
+    """표면 tests, behavior glob 은 저장소 안 파일만 본다. 밖(`../` 나 절대 경로)을 가리키면 조용히 0건이 되므로 doctor 가 알린다."""
+
+    SURFACE = ('\n[[surfaces]]\nname = "tracker"\nroot = "../wt-tracker"\n'
+               'behavior = []\ntests = ["{g}"]\nresults = []\n')
+
+    def doctor(self, glob: str) -> str:
+        r = Repo()
+        try:
+            r.write(".specloop/profile.toml", PROFILE + self.SURFACE.format(g=glob))
+            return r.run("doctor").stdout
+        finally:
+            r.close()
+
+    def test_relative_outside_glob_warned(self):
+        out = self.doctor("../wt-tracker/test/**")
+        self.assertIn("표면 tracker: tests glob '../wt-tracker/test/**' 는 저장소 밖", out)
+        self.assertIn("시험이 다른 저장소에 있을 때", out)          # 가는 길을 가리킨다
+
+    def test_absolute_outside_glob_warned(self):
+        self.assertIn("표면 tracker: tests glob '/srv/tracker/test/**' 는 저장소 밖", self.doctor("/srv/tracker/test/**"))
+
+    def test_inside_glob_not_warned(self):
+        self.assertNotIn("저장소 밖", self.doctor("tracker/test/**"))
+
+
 class PlanRefTest(unittest.TestCase):
     def test_plan_read_from_ref_not_checkout(self):
         r = Repo()

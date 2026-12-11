@@ -73,7 +73,7 @@ archive_days = 14          # after_merge: 닫힌 뒤 아카이브 안 된 바퀴
 legacy_changes = []        # 스펙을 openspec/specs/ 가 아니라 아직 안 닫은 change 안에 두는 저장소: 그 change 이름 glob (예: ["old-*"])
 ```
 
-- **모든 glob(`behavior`·`tests`·`results`·`[grades]`)과 명령은 저장소 루트 기준이다.** 표면 `root`는 그 표면의 폴더를 알려 주는 값일 뿐, glob 앞에 붙지 않는다. 모노레포면 glob에 `server/`처럼 폴더를 직접 쓴다.
+- **모든 glob(`behavior`·`tests`·`results`·`[grades]`)과 명령은 저장소 루트 기준이다.** 표면 `root`는 그 표면의 폴더를 알려 주는 값일 뿐, glob 앞에 붙지 않는다. 모노레포면 glob에 `server/`처럼 폴더를 직접 쓴다. `behavior`, `tests`, `[grades]`는 **저장소 안 파일**(git이 아는 것)만 본다. `../`나 절대 경로로 다른 저장소를 가리키면 조용히 0건이라 `doctor`가 경고한다. 다른 저장소의 시험은 아래 「시험이 다른 저장소에 있을 때」로 잇는다. `results`만 절대 경로를 읽는다.
 - TOML에서는 `[표]` 머리줄 아래에 쓴 키가 그 표에 들어간다. 최상위 키(`name`·`layout`·`strength`·`nonfunctional`)는 맨 위에 둔다.
 - 테스트 결과는 **JUnit XML**로 읽는다. 대부분의 러너가 낼 수 있다 (Gradle·Maven 기본, vitest `--reporter=junit`, jest `jest-junit`, pytest `--junitxml`, go `gotestsum --junitfile`). JUnit을 바로 못 내는 러너는 변환기를 끼운다(Flutter `flutter test --machine | tojunit`, Dart `junitreport`). `test` 명령에 그 변환까지 적는다.
 - `--results`는 프로필 `results`에 **더한다**(`--only-results`면 대신한다).
@@ -84,6 +84,19 @@ legacy_changes = []        # 스펙을 openspec/specs/ 가 아니라 아직 안 
 - `build`·`test`는 사람·에이전트가 읽는 참고 명령이다. 스크립트가 실행하지 않는다. WSL·컨테이너처럼 환경이 필요하면 그대로 적는다(`bash scripts/run-tests-in-wsl.sh`).
 - Python 3.11 이상. Windows에서 `python`이 스토어 바로가기로 걸리면 `py -3.11`로 실행한다.
 - `.specloop/trace-index.json`은 `trace`가 만드는 생성물이다. `.gitignore`에 넣는다.
+
+### 시험이 다른 저장소에 있을 때
+
+스펙 집(`openspec/`)과 시험이 다른 저장소에 있으면(예: 모노레포에 스펙과 앱이 있고, 판정기와 그 시험은 형제 저장소) `tests` glob 으로 형제 저장소를 가리킬 수 없다. 길은 둘이고, 둘 다 Scenario ID 로 이어진다.
+
+| 길 | 어떻게 | 고를 때 |
+|---|---|---|
+| A. 시험 저장소에 프로필을 둔다 (멀티레포) | 시험 저장소 `.specloop/profile.toml` 에 `layout = "multi"`, `[spec] home = "<스펙 집 경로>"`, 그 저장소의 `[[surfaces]]`(`tests`, `results`). 거기서 `tc --change <id>` 와 `check --change <id>` 를 돌린다. 바퀴 기록(`loop.md`)은 스펙 집에 그대로 있고, loop.md 「Scenario」 표의 `표면` 칸이 이 저장소 표면 이름인 행만 본다. 테스트 이름이나 주석에 Scenario ID 를 적는다 | 시험 저장소에서도 `tc` 와 `check` 를 돌리고 싶을 때. 템플릿 `templates/profile.multi.toml` |
+| B. 결과(JUnit XML)만 스펙 집으로 가져온다 | 시험 저장소에서 러너를 돌려 JUnit XML 로 낸 뒤 스펙 집의 `.specloop/results/` 에 두거나, `results` 에 그 폴더의 절대 경로를 적는다. testcase 이름에 Scenario ID 가 있으면 그 Scenario 의 시험으로 본다. 표면 이름은 loop.md 「Scenario」 표 `표면` 칸과 프로필 `[[surfaces]]` 에 같게 적는다(`tests = []` 도 된다) | 스펙 집 한 곳에서 `tc` 와 `check` 를 돌리고 싶을 때. 시험 파일을 직접 읽지 않으므로 「테스트 파일 0」으로 보이는 것은 정상이다 |
+
+- PC마다 다른 경로(`root = "../wt-tracker"`, 절대 경로 `results`)는 `profile.local.toml` 에 둔다(아래 「PC마다 다른 값」).
+- JUnit 을 바로 못 내는 러너는 변환기를 끼운다(Flutter 와 Dart 는 위 「항목」 절의 `flutter test --machine | tojunit`). 본체는 JUnit XML 만 읽으므로 직접 만든 변환 스크립트도 된다. 언어나 도구별 변환기는 본체가 아니라 팩이나 프로젝트 쪽에 둔다.
+- B 에서는 `doctor` 가 「테스트 파일 glob 에 걸리는 파일이 0」을 주의로 띄우는 것이 정상이다. Scenario 가 `테스트 없음`으로 남으면 결과 XML 에 그 ID 가 든 testcase 가 없는 것이니(`check` 의 「ID 0 표면」 줄도 같은 뜻) 이름에 ID 가 있는지 본다.
 
 ### 이미 코드가 많은 저장소에 들일 때 — 기준선과 ID 후보
 

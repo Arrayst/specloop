@@ -57,6 +57,17 @@
 
 **끝 조건:** (검사) 자동 TC가 전부 통과(테스트 없음·실패·미실행·결과 없음 0, 수동은 대기 가능) · 필요한 TC 문서가 다 있고 형식 오류·낡음 0(막힘은 대기 가능) · `asm` 위반 0. `check --stage build` 통과. → `stage <id> 2-build`
 
+### build 중 스펙을 늘려야 할 때
+
+start 를 끝낸 뒤(`loop.md` 단계가 이미 `1-start`) 새 근거가 생겨 Requirement 나 Scenario 를 더하거나 고쳐야 하면, 코드와 테스트보다 스펙이 먼저다([core.md](core.md) §1). 단계를 되돌리지 않고 아래를 한다.
+
+1. 스펙 델타(`openspec/changes/<id>/specs/…/spec.md`)에 Requirement(`근거:` 줄)와 Scenario(`#### Scenario: SCN-… 이름`)를 더한다. 번호는 `trace` 의 「영역별 마지막 Scenario 번호」 다음. 커밋을 스펙과 코드로 나눌지는 저장소 규칙을 따른다(specloop 는 정하지 않는다).
+2. **loop.md 「Scenario」 표에 새 행**(ID, 표면, 자동/수동, 화면)을 더한다. 행이 없으면 화면이나 수동 Scenario 라도 TC 문서가 필요한 것으로 세지 않아서 `--scaffold` 가 「뼈대를 만들 Scenario 없음」이라고만 하고 관문도 TC 문서를 요구하지 않는다.
+3. 새로 생긴 결정 필요는 「결정 필요」 표에 적고 `grade` 로 등급을 본다. `forbidden` 이면 1단계 8번처럼 멈추고 묻는다.
+4. `openspec validate <id> --strict` 와 `stage <id> 1-start --check` 로 start 끝 조건(Scenario ID, validate, 대기 중 forbidden 결정 0)을 다시 확인한다. `--check` 는 기록하지 않아 단계가 `1-start` 에서 움직이지 않는다.
+5. 새 Scenario 의 TC 문서: `tc --change <id> --scaffold`(이미 있는 TC 문서는 건드리지 않고, 표에서 화면=예이거나 수동인데 문서가 없는 것에만 뼈대). 이미 있던 Scenario 문장을 고쳤으면 그 TC 문서가 `낡음`으로 걸리니 단계를 다시 맞춘 뒤 `tc --change <id> --stamp <ID>`.
+6. 새 Scenario 의 테스트를 쓰고(build 3번) `tc --change <id> --write`. 이어서 build 7번처럼 `check --stage build --change <id>` 를 돌린다.
+
 ## 3. review — 보고하고 사람 답 받기
 
 1. 질문 전에 기획을 한 번 더 찾는다. 답이 있으면 질문 대신 인용으로 닫는다.

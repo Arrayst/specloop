@@ -1272,16 +1272,19 @@ OUTSIDE_TAIL = {
     "tests": "다른 저장소의 시험은 그 저장소에 프로필을 두거나(멀티레포), 결과를 JUnit XML 로 "
              ".specloop/results/ 나 results 절대 경로에 둔다 (profile.md 「시험이 다른 저장소에 있을 때」)",
     "behavior": "다른 저장소의 동작 파일은 그 저장소의 프로필(멀티레포)에서 본다 (profile.md 「시험이 다른 저장소에 있을 때」)",
+    "results": "저장소 밖 결과 폴더는 `../` 로 시작하는 상대 경로가 아니라 절대 경로로 쓴다 "
+               "(profile.md 「시험이 다른 저장소에 있을 때」)",
 }
 
 
 def outside_repo_globs(prof: Profile) -> list[str]:
-    """표면 tests, behavior glob 은 저장소 안 파일(git 이 아는 것)만 본다. `../` 나 절대 경로는 조용히 0건이 된다."""
+    """표면 tests, behavior glob 은 저장소 안 파일(git 이 아는 것)만 본다. `../` 나 절대 경로는 조용히 0건이 된다.
+    results 는 절대 경로를 읽으므로(`load_results`) `../` 로 시작하는 상대 glob 만 0건이 된다."""
     out = []
     for s in prof.surfaces:
         for key, tail in OUTSIDE_TAIL.items():
             for g in s.get(key, []):
-                if is_abs_glob(g) or re.match(r"^\.\.(?:[\\/]|$)", g):
+                if (key != "results" and is_abs_glob(g)) or re.match(r"^\.\.(?:[\\/]|$)", g):
                     out.append(f"표면 {s.get('name', '?')}: {key} glob '{g}' 는 저장소 밖을 가리킨다: "
                                f"이 glob 은 저장소 안 파일만 봐서 0건이다. {tail}")
     return out

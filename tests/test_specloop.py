@@ -719,29 +719,39 @@ class ResultsPathTest(unittest.TestCase):
 
 
 class OutsideRepoGlobTest(unittest.TestCase):
-    """표면 tests, behavior glob 은 저장소 안 파일만 본다. 밖(`../` 나 절대 경로)을 가리키면 조용히 0건이 되므로 doctor 가 알린다."""
+    """표면 tests, behavior glob 은 저장소 안 파일만 본다. 밖(`../` 나 절대 경로)을 가리키면 조용히 0건이 되므로 doctor 가 알린다.
+    results 는 절대 경로는 읽지만 `../` 로 시작하는 상대 glob 은 0건이라 같이 알린다(절대 경로는 정상이라 알리지 않는다)."""
 
-    SURFACE = ('\n[[surfaces]]\nname = "tracker"\nroot = "../wt-tracker"\n'
-               'behavior = []\ntests = ["{g}"]\nresults = []\n')
-
-    def doctor(self, glob: str) -> str:
+    def doctor(self, glob: str, key: str = "tests") -> str:
+        fields = {"behavior": "[]", "tests": "[]", "results": "[]", key: f'["{glob}"]'}
+        surface = ('\n[[surfaces]]\nname = "other-repo"\nroot = "../app-tests"\n'
+                   + "".join(f"{k} = {v}\n" for k, v in fields.items()))
         r = Repo()
         try:
-            r.write(".specloop/profile.toml", PROFILE + self.SURFACE.format(g=glob))
+            r.write(".specloop/profile.toml", PROFILE + surface)
             return r.run("doctor").stdout
         finally:
             r.close()
 
     def test_relative_outside_glob_warned(self):
-        out = self.doctor("../wt-tracker/test/**")
-        self.assertIn("표면 tracker: tests glob '../wt-tracker/test/**' 는 저장소 밖", out)
+        out = self.doctor("../app-tests/test/**")
+        self.assertIn("표면 other-repo: tests glob '../app-tests/test/**' 는 저장소 밖", out)
         self.assertIn("시험이 다른 저장소에 있을 때", out)          # 가는 길을 가리킨다
 
     def test_absolute_outside_glob_warned(self):
-        self.assertIn("표면 tracker: tests glob '/srv/tracker/test/**' 는 저장소 밖", self.doctor("/srv/tracker/test/**"))
+        self.assertIn("표면 other-repo: tests glob '/srv/app-tests/test/**' 는 저장소 밖",
+                      self.doctor("/srv/app-tests/test/**"))
 
     def test_inside_glob_not_warned(self):
-        self.assertNotIn("저장소 밖", self.doctor("tracker/test/**"))
+        self.assertNotIn("저장소 밖", self.doctor("app/test/**"))
+
+    def test_relative_results_glob_warned_with_absolute_path_hint(self):
+        out = self.doctor("../app-tests/out/*.xml", key="results")
+        self.assertIn("표면 other-repo: results glob '../app-tests/out/*.xml' 는 저장소 밖", out)
+        self.assertIn("절대 경로", out)
+
+    def test_absolute_results_glob_not_warned(self):
+        self.assertNotIn("저장소 밖", self.doctor("/srv/app-tests/out/*.xml", key="results"))
 
 
 class PlanRefTest(unittest.TestCase):

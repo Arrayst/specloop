@@ -113,7 +113,7 @@ Feature: add-login-lock
 
 | 관문 | 실패 조건 |
 |---|---|
-| G1 아카이브 누락 | 진행 중 change(`openspec/changes/<id>/`)가 브랜치에 남아 있다. 스펙 변경분이 있는데 기준본(`openspec/specs/`) 반영이 없다. `openspec validate --strict`의 **새** 문제(이번 diff가 건드린 change·spec만, 기준에도 있던 문제는 빼고. 프로필 `validate = "all"`이면 전체). 이번 diff에서 archive한 change가 기준본에 남긴 자리표시 Purpose(`TBD - created by archiving change <id>`, OpenSpec이 델타 Purpose를 옮기지 않아 생기고 validate는 통과시킨다) |
+| G1 아카이브 누락 | 진행 중 change(`openspec/changes/<id>/`)가 브랜치에 남아 있다. 스펙 변경분이 있는데 기준본(`openspec/specs/`) 반영이 없다. `openspec validate --strict`의 **새** 문제(이번 diff가 건드린 change·spec만, 기준에도 있던 문제는 빼고. 프로필 `validate = "all"`이면 전체). 이번 diff에서 archive한 change가 기준본에 남긴 자리표시 Purpose(`TBD - created by archiving change <id>`, OpenSpec이 델타 Purpose를 옮기지 않아 생기고 validate는 통과시킨다). 기준판에 없던 자리표시만 센다: 기준에 그 기준본이 없었거나 그 TBD 줄이 없었을 때(옛 archive 폴더만 고친 PR, 같은 change id의 둘째 archive는 앞 바퀴 TBD를 안 잡는다) |
 | G2 스펙 없는 동작 변경 | 프로필의 동작 파일(`behavior`)이 바뀌었는데 스펙·테스트·스펙 lock 변경이 0 |
 | G3 시나리오 실행 | 바퀴의 Scenario에 테스트가 없음 / 결과 파일에서 실패·skip·미실행 / 수동 확인 F / TC 문서 없음·형식 오류·낡음·스펙에 없음 / merge 단계에 미승인 가정·TC 문서 막힘 |
 

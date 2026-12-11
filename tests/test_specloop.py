@@ -999,6 +999,55 @@ class ArchivedPurposeTest(unittest.TestCase):
         finally:
             r.close()
 
+    def on_main_archived(self, r: Repo, cid: str, date: str) -> None:
+        """앞 바퀴가 main 에 남긴 것: archive 폴더와 그 바퀴의 자리표시 기준본."""
+        r.git("checkout", "-q", "main")
+        r.change(cid)
+        (r.root / f"openspec/changes/{cid}").rename(r.root / f"openspec/changes/archive/{date}-{cid}")
+        r.write("openspec/specs/auth/spec.md", SKELETON.format(cid=cid))
+        r.commit()
+        r.git("checkout", "-q", "feature"); r.git("merge", "-q", "main")
+
+    def test_editing_old_archive_folder_does_not_flag_old_placeholder(self):
+        r = Repo()
+        try:
+            self.on_main_archived(r, "old-auth", "2026-01-01")
+            p = "openspec/changes/archive/2026-01-01-old-auth/loop.md"
+            r.write(p, r.read(p) + "\n오타 고침\n")                       # 이번 PR 은 아무것도 archive 하지 않는다
+            r.write("openspec/specs/auth/spec.md", r.read("openspec/specs/auth/spec.md") + "\n<!-- 고침 -->\n")
+            r.commit()
+            out = r.run("check", "--stage", "merge", "--no-openspec").stdout
+            self.assertNotIn("자리표시", out)
+            self.assertNotIn("실패: G1", out)
+        finally:
+            r.close()
+
+    def test_second_archive_of_same_change_id_does_not_flag_old_placeholder(self):
+        r = Repo()
+        try:
+            self.on_main_archived(r, "add-login-lock", "2026-01-01")    # 첫 바퀴가 새 capability 와 TBD 를 남김
+            r.change("add-login-lock")                                  # 같은 id 둘째 바퀴: 요구사항만 더함
+            r.commit()
+            (r.root / "openspec/changes/add-login-lock").rename(
+                r.root / "openspec/changes/archive/2026-12-11-add-login-lock")
+            r.write("openspec/specs/auth/spec.md", r.read("openspec/specs/auth/spec.md")
+                    + "\n### Requirement: Unlock\nThe system SHALL unlock the account after 30 minutes.\n")
+            self.assertNotIn("자리표시", r.run("stage", "add-login-lock", "4-align", "--check").stdout)
+            self.assertNotIn("자리표시", r.run("check", "--stage", "merge", "--no-openspec").stdout)
+        finally:
+            r.close()
+
+    def test_stage_without_base_still_flags_and_says_why(self):
+        r = Repo()
+        try:
+            self.on_main_archived(r, "add-login-lock", "2026-01-01")
+            r.write(".specloop/profile.toml", PROFILE.replace('base = "main"', 'base = "no-such-base"'))
+            res = r.run("stage", "add-login-lock", "4-align", "--check")
+            self.assertIn("Purpose 가 OpenSpec 자리표시(TBD)", res.stdout)   # 기준을 못 정하면 놓치지 않고 잡는다
+            self.assertIn("기준(no-such-base)을 못 찾아", res.stdout)
+        finally:
+            r.close()
+
     @unittest.skipUnless(HAS_OPENSPEC, "openspec CLI 없음")
     def test_real_archive_leaves_placeholder_even_with_delta_purpose(self):
         r = Repo()

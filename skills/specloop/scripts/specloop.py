@@ -469,6 +469,18 @@ def placeholder_purpose(spec_text: str) -> str | None:
     return m[1] if m else None
 
 
+def placeholder_new_since(root: Path, mb: str | None, rel: str, cid: str | None) -> bool:
+    """기준본 rel 의 자리표시(cid 가 만든 TBD)가 기준(mb) 뒤에 생겼나: 기준판에 그 파일이 없었거나 그 자리표시가 없었다.
+    앞 바퀴가 남긴 옛 TBD(옛 archive 폴더만 고친 PR, 같은 change id 의 둘째 archive)는 잡지 않는다.
+    기준을 못 정하면(mb 없음) 생긴 것으로 본다 — 놓치는 것보다 잡는 쪽."""
+    if not cid:
+        return False
+    if not mb:
+        return True
+    p = run(["git", "show", f"{mb}:./{rel}"], root, check=False)
+    return p.returncode != 0 or placeholder_purpose(p.stdout) != cid
+
+
 def placeholder_purpose_msg(rel: str) -> str:
     return (f"기준본 {rel} 의 Purpose 가 OpenSpec 자리표시(TBD) 그대로다. archive 는 델타의 ## Purpose 를 옮기지 않는다: "
             "그 문장으로 바꿔 archive 커밋에 같이 넣는다 (stages.md 4. align 6번)")
@@ -1555,10 +1567,19 @@ def stage_gaps(prof: Profile, cid: str, code: str, results: list[str] | None,
                 gaps.append(f"승인 칸이 빈 반영 제안: {r.get('대상', '')} — {r.get('무엇을 바꾸나', '')}")
         if not archived and prof.archive == "same_pr":
             gaps.append(f"아직 archive 안 됨 (openspec archive {cid} --yes)")
-        if archived and (d / "specs").is_dir():   # 이 바퀴의 archive 가 만든 자리표시만 (옛 기준본 것은 제외)
+        if archived and (d / "specs").is_dir():   # 이 바퀴의 archive 가 만든 자리표시만 (기준에 있던 옛 TBD 는 제외)
+            try:
+                mb = merge_base(prof.spec_home, prof.base)
+            except UsageError:
+                mb = None
             for cap in sorted(p.name for p in (d / "specs").iterdir() if p.is_dir()):
-                if placeholder_purpose(read_text(prof.openspec / "specs" / cap / "spec.md") or "") == cid:
-                    gaps.append(placeholder_purpose_msg(f"{prof.openspec_rel}/specs/{cap}/spec.md"))
+                rel = f"{prof.openspec_rel}/specs/{cap}/spec.md"
+                if placeholder_purpose(read_text(prof.spec_home / rel) or "") == cid \
+                        and placeholder_new_since(prof.spec_home, mb, rel, cid):
+                    gaps.append(placeholder_purpose_msg(rel))
+                    if not mb and notes is not None:
+                        notes.append(f"기준({prof.base})을 못 찾아 {rel} 의 자리표시가 이번 바퀴 것인지 가리지 않고 잡았다 "
+                                     "(git fetch 하거나 프로필 [gates] base 를 맞춘다)")
         tc_gaps(allow_manual_wait=True)
     elif code == "5-close":
         pr = field(loop, "브랜치·PR") + " " + field(section(loop, "닫기"), "관련 PR")
@@ -2031,11 +2052,14 @@ def cmd_check(prof: Profile, a) -> int:
             touched_base = any(f.startswith(osp + "specs/") for f in files)
             if touched_delta and not touched_base and not active:
                 g1.append("스펙 변경분이 있는데 기준본 openspec/specs/ 변경이 없다")
-        # 이번 diff 에서 archive 한 change 가 기준본에 남긴 자리표시 Purpose (archive 시점과 상관없이 본다)
+        # 이번 diff 에서 archive 한 change 가 기준본에 남긴 자리표시 Purpose (archive 시점과 상관없이 본다).
+        # 기준판에 없던 자리표시만: 옛 archive 폴더만 고친 PR, 같은 change id 의 둘째 archive 는 앞 바퀴 TBD 를 안 잡는다
         archived_now = {m[1] for f in files if (m := re.match(rf"^{re.escape(osp)}changes/archive/\d{{4}}-\d{{2}}-\d{{2}}-([^/]+)/", f))}
+        mb = merge_base(prof.root, base) if archived_now else None
         for f in files:
             if archived_now and re.match(rf"^{re.escape(osp)}specs/[^/]+/spec\.md$", f) \
-                    and placeholder_purpose(read_text(prof.root / f) or "") in archived_now:
+                    and (ph := placeholder_purpose(read_text(prof.root / f) or "")) in archived_now \
+                    and placeholder_new_since(prof.root, mb, f, ph):
                 g1.append(placeholder_purpose_msg(f))
         if not a.no_openspec:
             if prof.validate == "all":

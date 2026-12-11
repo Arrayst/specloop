@@ -483,7 +483,9 @@ def placeholder_new_since(root: Path, mb: str | None, rel: str, cid: str | None)
 
 def placeholder_purpose_msg(rel: str) -> str:
     return (f"기준본 {rel} 의 Purpose 가 OpenSpec 자리표시(TBD) 그대로다. archive 는 델타의 ## Purpose 를 옮기지 않는다: "
-            "그 문장으로 바꿔 archive 커밋에 같이 넣는다 (stages.md 4. align 6번)")
+            "델타가 옮겨진 changes/archive/<날짜>-<id>/specs/<이름>/spec.md 의 ## Purpose 문장으로 TBD 줄을 바꿔 "
+            "archive 커밋에 같이 넣는다. 델타에 Purpose 가 없으면 이 capability 가 무엇을 왜 하는지 50자 이상 새로 쓴다 "
+            "(stages.md 4. align 6번)")
 
 
 def section(text: str, heading: str) -> str:
@@ -857,15 +859,19 @@ def rel_or_abs(root: Path, f: Path) -> str:
 
 
 BAD_RESULT_HINT = "읽지 않고 건너뛰었다. 결과를 만든 명령의 출력을 확인한다"
+NOT_JUNIT = "JUnit 결과가 아님"
+NOT_JUNIT_HINT = "읽지 않고 건너뛰었다. 시험 결과가 아니면 표면 results glob 을 좁힌다"
 
 
 def bad_result_notes(count: dict) -> list[str]:
     """읽지 못한 결과 파일마다 경고 한 줄. 판정은 바꾸지 않는다 (그 파일이 없을 때와 같다)."""
-    return [f"결과 파일 {f}: {why} — {BAD_RESULT_HINT}" for f, why in count.get("bad_results", [])]
+    return [f"결과 파일 {f}: {why} — {NOT_JUNIT_HINT if why.startswith(NOT_JUNIT) else BAD_RESULT_HINT}"
+            for f, why in count.get("bad_results", [])]
 
 
 def load_results(root: Path, globs: list[str], bad: list[tuple[str, str]] | None = None) -> list[dict]:
-    """bad: 읽지 못한 결과 파일 (경로, 이유) 를 여기에 더한다. 빈 파일, XML 로 안 읽힘, testcase 0개."""
+    """bad: 읽지 못한 결과 파일 (경로, 이유) 를 여기에 더한다. 빈 파일, XML 로 안 읽힘, testcase 0개,
+    JUnit 결과가 아님(testcase 가 없고 뿌리 요소가 testsuite, testsuites 가 아닌 XML. jacoco, lint 보고서 등)."""
     cases = []
     bad = [] if bad is None else bad
     rel_globs = [g for g in globs if not is_abs_glob(g)]
@@ -885,7 +891,9 @@ def load_results(root: Path, globs: list[str], bad: list[tuple[str, str]] | None
             bad.append((rel_or_abs(root, f), f"열 수 없음 ({e.strerror or e})"))
             continue
         if next(tree.iter("testcase"), None) is None:
-            bad.append((rel_or_abs(root, f), "testcase 0개"))
+            tag = tree.getroot().tag.rsplit("}", 1)[-1]
+            bad.append((rel_or_abs(root, f), "testcase 0개" if tag in ("testsuite", "testsuites")
+                        else f"{NOT_JUNIT} (뿌리 요소 <{tag}>)"))
             continue
         for tc in tree.iter("testcase"):
             st = "pass"
@@ -1585,7 +1593,7 @@ def stage_gaps(prof: Profile, cid: str, code: str, results: list[str] | None,
         pr = field(loop, "브랜치·PR") + " " + field(section(loop, "닫기"), "관련 PR")
         if not re.search(r"https?://|[#!]\d+", pr):
             gaps.append("PR 링크·번호가 loop.md 「브랜치·PR」이나 「닫기」에 없다 "
-                        "(PR 을 만든 뒤 적고 다시 부른다. 이 명령이 고친 단계 기록과 함께 PR 브랜치에 커밋 하나로 push, "
+                        "(PR 을 만든 뒤 적고 다시 부른다. 다시 부르면 이 명령이 고치는 단계 기록과 함께 PR 브랜치에 커밋 하나로 push, "
                         "stages.md 5. close)")
     name = next((k for k, v in STAGES.items() if v == code), None)
     if name:

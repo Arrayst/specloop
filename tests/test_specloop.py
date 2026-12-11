@@ -805,6 +805,15 @@ class UnreadableResultsTest(unittest.TestCase):
                 self.assertIn("결과를 만든 명령의 출력을 확인", res.stdout)
                 self.assertIn("결과 없음\tSCN-AUTH-0001", res.stdout)     # 판정은 그대로
 
+    def test_non_junit_xml_says_narrow_glob(self):
+        f = self.bad('<report name="jacoco"><counter type="LINE"/></report>')    # results glob 이 잡은 커버리지 보고서
+        res = self.r.run("tc", "--change", "add-login-lock", "--write")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn(f"결과 파일 {f}: JUnit 결과가 아님 (뿌리 요소 <report>)", res.stdout)
+        self.assertIn("results glob 을 좁힌다", res.stdout)
+        self.assertNotIn("testcase 0개", res.stdout)
+        self.assertIn("결과 없음\tSCN-AUTH-0001", res.stdout)                    # 판정은 그대로
+
     def test_good_file_still_read_next_to_bad_one(self):
         self.r.write(".specloop/results/broken.xml", "")
         self.r.junit(("SCN-AUTH-0001", "pass"), ("SCN-AUTH-0002", "pass"))
@@ -942,7 +951,7 @@ class CloseAfterArchiveTest(unittest.TestCase):
             self.assertIn("PR 을 만든 뒤", res.stdout)                   # 무엇을 하면 되는지 안내
             self.assertIn("커밋 하나", res.stdout)
             p = "openspec/changes/archive/2026-12-11-add-login-lock/loop.md"
-            r.write(p, r.read(p).replace("- 브랜치·PR: ", "- 브랜치·PR: feature !793"))
+            r.write(p, r.read(p).replace("- 브랜치·PR: ", "- 브랜치·PR: feature !12"))
             res = r.run("stage", "add-login-lock", "5-close")
             self.assertEqual(res.returncode, 0, res.stdout)
             self.assertIn("- 단계: 5-close", r.read(p))                  # archive 된 loop.md 를 고친다

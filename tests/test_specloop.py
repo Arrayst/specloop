@@ -339,6 +339,50 @@ class TcDocTest(unittest.TestCase):
         self.assertNotIn("SCN-AUTH-0002", self.r.read(self.feat))
         self.assertFalse((self.r.root / "openspec/changes/add-login-lock/tc/SCN-AUTH-0002.feature").exists())
 
+    def test_skeleton_prefills_spec_when_then_but_not_given(self):
+        """뼈대는 스펙 WHEN, THEN 문장을 When, Then 칸에 초안으로 넣는다. 준비(Given)는 스펙에 없는 몫이라 빈칸이다."""
+        d = "openspec/changes/add-login-lock/specs/auth/spec.md"
+        self.r.write(d, self.r.read(d).replace("- **THEN** the account is locked",
+                                               "- **THEN** the account is locked\n- **AND** a notice email is sent"))
+        self.r.run("tc", "--change", "add-login-lock", "--scaffold")
+        lines = [l.strip() for l in self.r.read(self.feat).split("\n")]
+        self.assertIn("When a user fails login 5 times", lines)
+        i = lines.index("Then the account is locked")
+        self.assertEqual(lines[i - 1], "# 근거: THEN 1")
+        j = lines.index("And a notice email is sent")
+        self.assertEqual(lines[j - 1], "# 근거: THEN 2")
+        given = next(l for l in lines if l.startswith("Given"))
+        self.assertRegex(given, r"^Given \(.*\)$")              # 준비는 여전히 빈칸
+        out = self.stage_check().stdout
+        self.assertEqual(out.count("SCN-AUTH-0001 TC 문서"), 1, out)   # 남은 빈칸은 Given 하나
+        self.assertIn("빈칸이 남았다 (준비", out)
+
+    def test_skeleton_keeps_blank_when_spec_has_no_when(self):
+        d = "openspec/changes/add-login-lock/specs/auth/spec.md"
+        self.r.write(d, self.r.read(d).replace("- **WHEN** a user fails login 5 times\n", ""))
+        self.r.run("tc", "--change", "add-login-lock", "--scaffold")
+        when = next(l.strip() for l in self.r.read(self.feat).split("\n") if l.strip().startswith("When"))
+        self.assertRegex(when, r"^When \(.*\)$")
+
+    def test_untouched_spec_copy_warns_but_passes(self):
+        """When, Then 이 스펙 문장 그대로면 TC 문서가 스펙 이상을 주지 않는다(qa-xlsx 도 스펙 문장으로 채운다). 막지 않고 주의."""
+        self.r.run("tc", "--change", "add-login-lock", "--scaffold")
+        text = self.r.read(self.feat)
+        given = next(l for l in text.split("\n") if l.strip().startswith("Given"))
+        self.r.write(self.feat, text.replace(given, '    Given 잠기지 않은 계정 "lock01"이 있다'))
+        res = self.stage_check()
+        self.assertEqual(res.returncode, 0, res.stdout)
+        self.assertIn("주의: SCN-AUTH-0001 TC 문서 When, Then 이 스펙 문장 그대로다", res.stdout)
+        out = self.r.run("tc", "--change", "add-login-lock", "--write").stdout
+        self.assertIn("스펙 문장 그대로", out)
+        self.assertIn("· 스펙 그대로", self.r.read("openspec/changes/add-login-lock/tc.md"))
+        res = self.r.run("check", "--change", "add-login-lock", "--no-openspec")
+        self.assertIn("주의: G3 SCN-AUTH-0001 TC 문서 When, Then 이 스펙 문장 그대로다", res.stdout)
+        self.assertNotIn("실패: G3 SCN-AUTH-0001 TC 문서", res.stdout)
+        self.r.write(self.feat, self.r.read(self.feat).replace(
+            "Then the account is locked", 'Then "계정이 잠겼습니다" 안내가 보인다'))
+        self.assertNotIn("스펙 문장 그대로", self.stage_check().stdout)   # 한 단계라도 다듬으면 주의 없음
+
     def test_filled_doc_passes_and_shows_in_tc(self):
         self.r.write(self.feat, FEATURE.format(stamp="@spec-00000000"))
         res = self.r.run("tc", "--change", "add-login-lock", "--stamp", "SCN-AUTH-0001")
@@ -417,7 +461,7 @@ class ScreenlessManualTcDocTest(unittest.TestCase):
 
     def test_skeleton_for_screenless_manual_points_to_terminal(self):
         sk = self.scaffold("| SCN-AUTH-0001 | server | 수동 | 아니오 | |")
-        when = next(l for l in sk.split("\n") if l.strip().startswith("When"))
+        when = next(l for l in sk.split("\n") if l.strip().startswith("# When"))   # 안내는 스펙 초안 위 주석
         self.assertIn("터미널", when)
         self.assertIn("시험자", when)
         out = self.r.run("stage", "add-login-lock", "2-build", "--check").stdout
@@ -459,7 +503,7 @@ class ScreenlessManualTcDocTest(unittest.TestCase):
 
     def test_skeleton_screenless_when_mentions_equipment(self):
         sk = self.scaffold("| SCN-AUTH-0001 | server | 수동 | 아니오 | |")
-        when = next(l for l in sk.split("\n") if l.strip().startswith("When"))
+        when = next(l for l in sk.split("\n") if l.strip().startswith("# When"))   # 안내는 스펙 초안 위 주석
         self.assertIn("장비", when)
 
     def test_terminal_command_steps_are_accepted(self):

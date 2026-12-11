@@ -1134,7 +1134,8 @@ def parse_feature(text: str, sid: str, scn: dict | None) -> dict:
     if blocked and "@막힘" not in tags:
         errors.append("「# 막힘:」이 있으면 @막힘 태그도 단다")
     state = "형식 오류" if errors else ("낡음" if scn and stamp != scn_hash(scn) else ("막힘" if blocked else "정상"))
-    return {"state": state, "errors": errors, "steps": steps, "blocked": blocked, "stamp": stamp}
+    return {"state": state, "errors": errors, "steps": steps, "blocked": blocked, "stamp": stamp,
+            "copied": not errors and spec_copy(steps, scn)}
 
 
 def feature_path(d: Path, sid: str) -> Path:
@@ -1176,6 +1177,13 @@ def tc_doc_gaps(rows: list[dict]) -> tuple[list[str], list[str]]:
     return errs, waits
 
 
+def tc_doc_notes(rows: list[dict]) -> list[str]:
+    """주의(관문은 통과) — When, Then 이 스펙 문장 그대로인 TC 문서."""
+    return [f"{r['id']} TC 문서 When, Then 이 스펙 문장 그대로다 — 사람이 따라 할 단계, 눈으로 볼 결과로 다듬었나 본다"
+            " (스펙 문장이 이미 그만큼 구체적이면 그대로 둔다)"
+            for r in rows if (r.get("tc") or {}).get("copied")]
+
+
 def feature_skeleton(cid: str, sid: str, scn: dict, spec_path: str, screenless: bool = False) -> str:
     """screenless: 화면 칸이 명시적 부정값인 수동 Scenario(채점 스크립트, 명령줄 도구). 조작과 확인 안내를 시험자가 하는 일로."""
     parts = spec_parts(scn["body"])
@@ -1186,15 +1194,35 @@ def feature_skeleton(cid: str, sid: str, scn: dict, spec_path: str, screenless: 
            f"Feature: {cid}", "",
            f"  Scenario: {scn['title']}"]
     out += [f"    # 스펙 {k}: {t}" for k, t in parts]
-    when = ("    When (조작: 시험자가 하는 일. 터미널 명령이나 장비 조작처럼 구체적으로)" if screenless
-            else "    When (사용자 조작 — 화면에서 누르고 입력하는 말로)")
-    then = ("    Then (확인: 출력 값이나 파일 내용처럼 눈으로 확인할 결과)" if screenless
-            else "    Then (눈에 보이는 결과 — 문구·값·화면)")
-    out += ["    Given (준비할 상태와 데이터 — 계정·값을 따옴표로 구체적으로)", when]
-    n_then = sum(1 for k, _ in parts if k == "THEN") or 1
-    for i in range(1, n_then + 1):
-        out += [f"    # 근거: THEN {i}", then]
+    when = ("(조작: 시험자가 하는 일. 터미널 명령이나 장비 조작처럼 구체적으로)" if screenless
+            else "(사용자 조작 — 화면에서 누르고 입력하는 말로)")
+    then = ("(확인: 출력 값이나 파일 내용처럼 눈으로 확인할 결과)" if screenless
+            else "(눈에 보이는 결과 — 문구·값·화면)")
+    whens = [t for k, t in parts if k == "WHEN"]
+    thens = [t for k, t in parts if k == "THEN"]
+    # When, Then 은 스펙 문장을 초안으로 넣는다(그대로 두면 검사가 「스펙 문장 그대로」 주의). 준비는 스펙 밖 몫이라 빈칸
+    out += ["    Given (준비할 상태와 데이터 — 계정·값을 따옴표로 구체적으로)"]
+    if whens:
+        out += [f"    # When 초안은 스펙 문장이다. 사람이 따라 할 단계로 고쳐 쓴다 {when}"]
+        out += [f"    {'When' if i == 0 else 'And'} {t}" for i, t in enumerate(whens)]
+    else:
+        out += [f"    When {when}"]
+    if thens:
+        out += [f"    # Then 초안은 스펙 문장이다. 눈으로 볼 결과로 고쳐 쓴다 {then}"]
+    for i, t in enumerate(thens or [then], 1):
+        out += [f"    # 근거: THEN {i}", f"    {'Then' if i == 1 else 'And'} {t}"]
     return "\n".join(out) + "\n"
+
+
+def spec_copy(steps: list[dict], scn: dict | None) -> bool:
+    """When(조작)과 Then(확인) 단계가 모두 스펙 WHEN, THEN 문장 그대로인가. 그러면 TC 문서가 스펙보다 구체적이지 않다."""
+    if not scn:
+        return False
+    norm = lambda t: re.sub(r"\s+", " ", t).strip()
+    parts = spec_parts(scn["body"])
+    spec = {"조작": {norm(t) for k, t in parts if k == "WHEN"}, "확인": {norm(t) for k, t in parts if k == "THEN"}}
+    act = [s for s in steps if s["kind"] in spec]
+    return bool(act) and all(norm(s["text"]) in spec[s["kind"]] for s in act)
 
 
 def stamp_feature(text: str, h: str) -> str:
@@ -1306,6 +1334,7 @@ def render_tc(cid: str, rows: list[dict], count: dict, rev: str) -> str:
         tc = r.get("tc")
         if tc:
             doc = f"`{TC_DIR}/{r['id']}.feature` {len(tc['steps'])}단계" + ("" if tc["state"] == "정상" else f" · {tc['state']}")
+            doc += " · 스펙 그대로" if tc.get("copied") else ""
         else:
             doc = "없음" if r.get("need_tc") else "-"
         line = (f"| {r['id']} | {what.replace('|', '/')} | {r['surface'] or '-'} | {r['kind']} | {doc} | {tests}"
@@ -1534,6 +1563,8 @@ def stage_gaps(prof: Profile, cid: str, code: str, results: list[str] | None,
             notes.extend(n for n in bad_result_notes(count) if n not in notes)
         doc_errs, _ = tc_doc_gaps(rows)          # 막힘은 수동 대기처럼 기다릴 수 있다
         gaps.extend(doc_errs)
+        if notes is not None:
+            notes.extend(n for n in tc_doc_notes(rows) if n not in notes)
         for r in rows:
             res = r["result"]
             if res in ("수동 대기", "수동 막힘") and allow_manual_wait:
@@ -1810,6 +1841,8 @@ def cmd_tc(prof: Profile, a) -> int:
         doc_errs, doc_waits = tc_doc_gaps(rows)
         for e in doc_errs + doc_waits:
             print(f"  TC 문서: {e}")
+        for n in tc_doc_notes(rows):
+            print(f"  주의: {n}")
         for p in problems:
             print(f"  문제: {p}")
         for n in bad_result_notes(count):
@@ -2115,6 +2148,7 @@ def cmd_check(prof: Profile, a) -> int:
         doc_errs, doc_waits = tc_doc_gaps(crows)
         errors += [f"{tag} {e}" for e in doc_errs]
         soft += [f"{tag} {w}" for w in doc_waits]
+        warns += [f"{tag} {n}" for n in tc_doc_notes(crows)]
         for r in crows:
             res = r["result"]
             if res.startswith("테스트 없음"):

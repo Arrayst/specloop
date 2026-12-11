@@ -61,6 +61,7 @@
 - 시험을 여러 번에 나눠 돌리면 러너가 앞 결과를 지워(Gradle 은 결과 폴더를 새로 씀, 같은 이름 파일은 덮임) 앞 Scenario 가 「미실행」으로 나오는데 피하는 길 안내가 없던 것: stages.md build 7번과 profile.md 결과 설명에 실행마다 결과를 `.specloop/results/` 아래로 옮겨 쌓으라는 안내. 검사는 그대로
 - start 끝 조건(모든 Scenario 에 ID)대로 ID 없는 기준본 Requirement 를 `## MODIFIED` 로 옮기며 Scenario 이름 앞에 ID 를 붙이면 OpenSpec archive 가 기준본 Scenario 를 지운 것으로 보고 거부하는데 길 안내가 없던 것: stages.md 1단계 4번에 같은 브랜치에서 기준본 머리줄도 델타와 같게 고치라는 안내(RENAMED 는 Requirement 이름만, 같은 이름 REMOVED+ADDED 는 archive 거부, OpenSpec 1.6.0 확인), align 6번과 「build 중 스펙을 늘려야 할 때」 1번에서 가리킴. 검사는 그대로(에이전트 지침)
 - 큰 저장소에서 `trace`·`asm`이 분 단위로 느리던 문제: 가정 찾기를 `git grep`으로 (큰 모노레포에서 117초 → 3초)
+- 화면 Scenario 가 많은 change 에서 `tc --scaffold` 뼈대가 빈칸뿐이라 스펙 WHEN, THEN 을 TC 문서마다 다시 옮겨 쓰던 것: 뼈대가 스펙 WHEN, THEN 문장을 When, Then 칸에 초안으로 넣는다(Given 은 빈칸 그대로). When, Then 이 모두 스펙 문장 그대로면 `tc`, `stage`, `check` 가 「스펙 문장 그대로」 주의를 내고 `tc.md` 에 「스펙 그대로」로 보인다(관문은 통과)
 
 ## 0.2.0 — 2026-12-03
 

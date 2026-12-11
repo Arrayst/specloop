@@ -81,6 +81,7 @@ TC_DIR = "tc"                                           # TC 문서: openspec/ch
 STEP_RE = re.compile(r"^(Given|When|Then|And|But|\*)\s+(.+)$")
 STEP_KIND = {"Given": "준비", "When": "조작", "Then": "확인"}
 YES = ("예", "O", "○", "Y", "YES", "✓", "V")
+NO = ("아니오", "아니요", "X", "×", "N", "NO", "✗", "✕")      # 화면 칸의 명시적 부정값(YES 와 짝). 빈칸이나 칸 없음은 어느 쪽도 아니다
 
 
 class UsageError(Exception):
@@ -900,8 +901,9 @@ def tc_matrix(prof: Profile, cid: str, result_globs: list[str] | None) -> tuple[
             row = rows.setdefault(m.group(0), {"id": m.group(0), "title": m.group(0), "body": []})
             row["surface"] = surf
             row["kind"] = "수동" if "수동" in r.get("자동/수동", "") else "자동"
-            row["screen"] = r.get("화면", "").strip().upper() in YES
-            row["need_tc"] = row["kind"] == "수동" or row["screen"]
+            cell = r.get("화면", "").strip().upper()
+            row["screenless"] = cell in NO          # 빈칸이나 칸 없는 옛 표는 화면 있는 것으로 본다
+            row["need_tc"] = row["kind"] == "수동" or cell in YES
     merged: list[str] = []              # 합친·없앤 기획 Scenario (프로필 merged_pattern) — TC 대상 아님
     if d and prof.scn_source != "spec":   # 기획 문서 Scenario: change 가 ID 를 적은 것을 TC 대상으로
         plan = plan_scenarios(prof)
@@ -1118,7 +1120,7 @@ def tc_doc_gaps(rows: list[dict]) -> tuple[list[str], list[str]]:
 
 
 def feature_skeleton(cid: str, sid: str, scn: dict, spec_path: str, screenless: bool = False) -> str:
-    """screenless: 화면 없는 수동 Scenario(채점 스크립트, 명령줄 도구). 조작과 확인 안내를 시험자가 터미널에서 하는 일로."""
+    """screenless: 화면 칸이 명시적 부정값인 수동 Scenario(채점 스크립트, 명령줄 도구). 조작과 확인 안내를 시험자가 하는 일로."""
     parts = spec_parts(scn["body"])
     out = ["# specloop TC 문서 — 스펙 Scenario 에서 나왔다. 스펙이 정본이다.",
            f"# 스펙: {spec_path}",
@@ -1127,7 +1129,7 @@ def feature_skeleton(cid: str, sid: str, scn: dict, spec_path: str, screenless: 
            f"Feature: {cid}", "",
            f"  Scenario: {scn['title']}"]
     out += [f"    # 스펙 {k}: {t}" for k, t in parts]
-    when = ("    When (조작: 시험자가 하는 일. 터미널에서 돌리는 명령과 입력 파일처럼 구체적으로)" if screenless
+    when = ("    When (조작: 시험자가 하는 일. 터미널 명령이나 장비 조작처럼 구체적으로)" if screenless
             else "    When (사용자 조작 — 화면에서 누르고 입력하는 말로)")
     then = ("    Then (확인: 출력 값이나 파일 내용처럼 눈으로 확인할 결과)" if screenless
             else "    Then (눈에 보이는 결과 — 문구·값·화면)")
@@ -1655,7 +1657,7 @@ def tc_docs(prof: Profile, cid: str, d: Path, a) -> None:
                 s = scns[r["id"]]
                 p.parent.mkdir(parents=True, exist_ok=True)
                 write_utf8(p, feature_skeleton(cid, r["id"], s, rel(prof, s["file"]),
-                                               screenless=r["kind"] == "수동" and not r.get("screen")))
+                                               screenless=r["kind"] == "수동" and r.get("screenless", False)))
                 print(f"  뼈대: {rel(prof, p)}")
                 made += 1
         if not made:

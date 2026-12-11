@@ -35,7 +35,7 @@
 3. 기획에서 관련 FRD·POL·MSG를 찾아 loop.md 「근거」에. Requirement마다 `근거: <기획 ID>` 줄.
 4. Scenario 머리줄에 ID: `#### Scenario: SCN-<영역>-<번호> <이름>`. 번호는 `trace` 출력의 「영역별 마지막 Scenario 번호」 다음.
 5. **새 capability를 만드는 델타면 `## Purpose`를 델타 맨 위에 쓴다**(50자 이상). 없으면 archive 뒤 기준본이 placeholder Purpose가 되어 `validate --strict`가 실패한다.
-6. loop.md 「Scenario」 표에 ID · 표면 · 자동/수동 · 화면(화면 동작이 있으면 `예` → build에서 TC 문서를 쓴다).
+6. loop.md 「Scenario」 표에 ID · 표면 · 자동/수동 · 화면(화면 동작이 있으면 `예` → build에서 TC 문서를 쓴다. 화면이 없으면 `아니오`).
 7. 스펙으로 옮기지 못한 문장 = 결정 필요. loop.md 「결정 필요」 표에 적고, 각 항목이 건드릴 파일로 `grade` 실행.
 8. **`forbidden` 등급 결정이 하나라도 있으면** 여기서 멈추고 A/B로 묻는다. 답을 받기 전엔 2단계로 가지 않는다.
    - 결정이 바퀴 일부(예: 서버 Scenario 만)에만 걸리고 나머지는 상관없으면 **change 를 나눈다.** 바퀴는 change 마다 따로 서므로, 상관없는 몫은 start 를 통과해 먼저 간다. 나눌 때 새 capability 이름이 서로 겹치면 안 된다(둘 다 `## ADDED`로 같은 이름을 만들면 archive 때 충돌하니 이름을 바꾼다). 결정 하나를 Scenario 별로 갈라 막는 칸은 없다.

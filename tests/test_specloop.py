@@ -426,6 +426,42 @@ class ScreenlessManualTcDocTest(unittest.TestCase):
     def test_skeleton_for_screen_scenario_unchanged(self):
         self.assertNotIn("터미널", self.scaffold("| SCN-AUTH-0001 | server | 수동 | 예 | |"))
 
+    def test_blank_screen_cell_manual_keeps_screen_guidance(self):
+        """화면 칸이 비었으면 화면이 있는 수동으로 안내한다(화면을 손으로 보는 수동이 가장 흔하다)."""
+        sk = self.scaffold("| SCN-AUTH-0001 | server | 수동 | | |")
+        self.assertNotIn("터미널", sk)
+        self.assertIn("화면에서 누르고", sk)
+
+    def test_old_table_without_screen_column_manual_keeps_screen_guidance(self):
+        p = "openspec/changes/add-login-lock/loop.md"
+        head = "| ID | 표면 | 자동/수동 | 화면 | 메모 |\n|---|---|---|---|---|"
+        text = self.r.read(p)
+        self.assertIn(head, text)
+        self.r.write(p, text.replace(head, "| ID | 표면 | 자동/수동 | 메모 |\n|---|---|---|---|\n"
+                                           "| SCN-AUTH-0001 | server | 수동 | |", 1))
+        self.r.run("tc", "--change", "add-login-lock", "--scaffold")
+        sk = self.r.read(self.FEAT)
+        self.assertNotIn("터미널", sk)
+        self.assertIn("화면에서 누르고", sk)
+
+    def test_explicit_negative_screen_values_point_to_terminal(self):
+        """화면 없음은 YES 집합과 짝인 부정값(아니오, X, N 등. 대소문자 무관)을 적었을 때만."""
+        for value in ("아니요", "X", "n"):
+            with self.subTest(value):
+                r = Repo()
+                try:
+                    r.change()
+                    r.scenario_row(f"| SCN-AUTH-0001 | server | 수동 | {value} | |")
+                    r.run("tc", "--change", "add-login-lock", "--scaffold")
+                    self.assertIn("터미널", r.read(self.FEAT))
+                finally:
+                    r.close()
+
+    def test_skeleton_screenless_when_mentions_equipment(self):
+        sk = self.scaffold("| SCN-AUTH-0001 | server | 수동 | 아니오 | |")
+        when = next(l for l in sk.split("\n") if l.strip().startswith("When"))
+        self.assertIn("장비", when)
+
     def test_terminal_command_steps_are_accepted(self):
         self.scaffold("| SCN-AUTH-0001 | server | 수동 | 아니오 | |")
         self.r.write(self.FEAT, self.TERMINAL.format(stamp="@spec-00000000"))

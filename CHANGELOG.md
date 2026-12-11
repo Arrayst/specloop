@@ -59,6 +59,7 @@
 - start 를 끝낸 뒤 build 중에 스펙을 늘려야 할 때(Requirement, Scenario 추가나 수정) 절차 안내가 없던 것: stages.md 「build 중 스펙을 늘려야 할 때」(build 4번 아래에서도 가리킨다). 스펙 델타, loop.md 「Scenario」 표 행(없으면 TC 문서가 필요한 것으로 안 셈), `stage <id> 1-start --check`, `tc --scaffold`, `tc --stamp` 순서
 - 시험이 스펙 집과 다른 저장소에 있을 때: 표면 `tests`, `behavior` glob 이 `../` 나 절대 경로로 저장소 밖을 가리키거나 `results` glob 이 `../` 로 시작하면 조용히 0건이던 것을 `doctor`가 경고하고, 가는 길(시험 저장소에 멀티레포 프로필 / JUnit 결과만 `.specloop/results/`로)을 profile.md 「시험이 다른 저장소에 있을 때」에 적었다
 - 시험을 여러 번에 나눠 돌리면 러너가 앞 결과를 지워(Gradle 은 결과 폴더를 새로 씀, 같은 이름 파일은 덮임) 앞 Scenario 가 「미실행」으로 나오는데 피하는 길 안내가 없던 것: stages.md build 7번과 profile.md 결과 설명에 실행마다 결과를 `.specloop/results/` 아래로 옮겨 쌓으라는 안내. 검사는 그대로
+- start 끝 조건(모든 Scenario 에 ID)대로 ID 없는 기준본 Requirement 를 `## MODIFIED` 로 옮기며 Scenario 이름 앞에 ID 를 붙이면 OpenSpec archive 가 기준본 Scenario 를 지운 것으로 보고 거부하는데 길 안내가 없던 것: stages.md 1단계 4번에 같은 브랜치에서 기준본 머리줄도 델타와 같게 고치라는 안내(RENAMED 는 Requirement 이름만, 같은 이름 REMOVED+ADDED 는 archive 거부, OpenSpec 1.6.0 확인), align 6번과 「build 중 스펙을 늘려야 할 때」 1번에서 가리킴. 검사는 그대로(에이전트 지침)
 - 큰 저장소에서 `trace`·`asm`이 분 단위로 느리던 문제: 가정 찾기를 `git grep`으로 (큰 모노레포에서 117초 → 3초)
 
 ## 0.2.0 — 2026-12-03

@@ -34,6 +34,7 @@
 2. `new <id> --title "<제목>" [--ref <트래커 키·링크>]`로 바퀴 기록을 붙인다. 브랜치가 없으면 id를 넣은 브랜치 이름을 제안(`feat/<id>` 등 프로젝트 규칙).
 3. 기획에서 관련 FRD·POL·MSG를 찾아 loop.md 「근거」에. Requirement마다 `근거: <기획 ID>` 줄.
 4. Scenario 머리줄에 ID: `#### Scenario: SCN-<영역>-<번호> <이름>`. 번호는 `trace` 출력의 「영역별 마지막 Scenario 번호」 다음.
+   - **기준본 Requirement를 `## MODIFIED`로 옮겼는데 기준본(`openspec/specs/<영역>/spec.md`)의 그 Requirement Scenario 머리줄에 ID가 없으면**, 같은 브랜치에서 기준본의 그 머리줄도 델타 머리줄과 글자 그대로 같게 고친다(델타에서 붙인 ID를 기준본 머리줄에도 붙인다. 이름을 고쳤으면 그 이름도). OpenSpec archive는 MODIFIED 블록에 기준본 Scenario 이름이 글자 그대로 다 있어야 받는다. 이름 앞에 ID를 붙이는 것도 이름 바꿈이라 기준본 Scenario를 지우는 것으로 보고 「current spec contains scenario(s) not present in the modified block」으로 거부한다. 델타만 고쳐서 되는 길은 없다: `## RENAMED`는 Requirement 이름만 바꾸고 Scenario 이름은 그대로 비교하며, 같은 Requirement를 `## REMOVED`와 `## ADDED`에 함께 두면 archive가 거부한다(`--no-validate`로도. OpenSpec 1.6.0에서 확인). 검사는 없다(에이전트 지침): 빠뜨리면 4. align 6번의 archive가 위 문구로 멈춘다(아무 파일도 바뀌지 않는다).
 5. **새 capability를 만드는 델타면 `## Purpose`를 델타 맨 위에 쓴다**(50자 이상, 이 capability가 무엇을 왜 하는지). OpenSpec archive는 이 절을 기준본으로 옮기지 않고 기준본 Purpose를 자리표시(`TBD - created by archiving change <id>. …`)로 만든다(OpenSpec 1.6.0에서 확인, `validate --strict`도 자리표시를 통과시킨다). 여기 쓴 문장은 review에서 같이 읽히고, 4. align 6번에서 기준본으로 옮긴다.
 6. loop.md 「Scenario」 표에 ID · 표면 · 자동/수동 · 화면(화면 동작이 있으면 `예` → build에서 TC 문서를 쓴다. 화면이 없으면 `아니오`).
 7. 스펙으로 옮기지 못한 문장 = 결정 필요. loop.md 「결정 필요」 표에 적고, 각 항목이 건드릴 파일로 `grade` 실행.
@@ -63,7 +64,7 @@
 
 start 를 끝낸 뒤(`loop.md` 단계가 이미 `1-start`) 새 근거가 생겨 Requirement 나 Scenario 를 더하거나 고쳐야 하면, 코드와 테스트보다 스펙이 먼저다([core.md](core.md) §1). 단계를 되돌리지 않고 아래를 한다.
 
-1. 스펙 델타(`openspec/changes/<id>/specs/…/spec.md`)에 Requirement(`근거:` 줄)와 Scenario(`#### Scenario: SCN-… 이름`)를 더한다. 번호는 `trace` 의 「영역별 마지막 Scenario 번호」 다음. 커밋을 스펙과 코드로 나눌지는 저장소 규칙을 따른다(specloop 는 정하지 않는다).
+1. 스펙 델타(`openspec/changes/<id>/specs/…/spec.md`)에 Requirement(`근거:` 줄)와 Scenario(`#### Scenario: SCN-… 이름`)를 더한다. 번호는 `trace` 의 「영역별 마지막 Scenario 번호」 다음. 기준본 Requirement 를 `## MODIFIED` 로 옮기면 1단계 4번 아래의 ID 없는 기준본 Scenario 안내도 따른다. 커밋을 스펙과 코드로 나눌지는 저장소 규칙을 따른다(specloop 는 정하지 않는다).
 2. **loop.md 「Scenario」 표에 새 행**(ID, 표면, 자동/수동, 화면)을 더한다. 행이 없으면 화면이나 수동 Scenario 라도 TC 문서가 필요한 것으로 세지 않아서 `--scaffold` 가 「뼈대를 만들 Scenario 없음」이라고만 하고 관문도 TC 문서를 요구하지 않는다.
 3. 새로 생긴 결정 필요는 「결정 필요」 표에 적고 `grade` 로 등급을 본다. `forbidden` 이면 1단계 8번처럼 멈추고 묻는다.
 4. `openspec validate <id> --strict` 와 `stage <id> 1-start --check` 로 start 끝 조건(Scenario ID, validate, 대기 중 forbidden 결정 0)을 다시 확인한다. `--check` 는 기록하지 않아 단계가 `1-start` 에서 움직이지 않는다.
@@ -93,7 +94,7 @@ start 를 끝낸 뒤(`loop.md` 단계가 이미 `1-start`) 새 근거가 생겨 
 3. 승인된 가정의 `TODO(ASM-…)` 줄 삭제, 가정 표 상태 갱신.
 4. loop.md 「반영 기록」에 한 행씩: 받은 것 → 고친 곳.
 5. Scenario가 바뀌었으면 TC 문서 단계를 다시 맞추고 `tc --change <id> --stamp <ID>`, 테스트도 바꾸고 실행 → `tc --change <id> --write`.
-6. 같은 브랜치에서 `openspec archive <id> --yes`(프로필 `archive = "after_merge"`면 건너뛰고 QA 뒤 따로) → `openspec/specs/` 반영 확인. loop.md·review.md·tc.md·`tc/`도 같이 옮겨진다. 새 capability면 기준본 `## Purpose`의 자리표시(TBD) 줄을 델타 `## Purpose` 문장(1단계 5번)으로 바꿔 archive 커밋에 같이 넣는다. OpenSpec이 옮겨 주지 않는다(`after_merge`로 따로 archive할 때도 같다).
+6. 같은 브랜치에서 `openspec archive <id> --yes`(프로필 `archive = "after_merge"`면 건너뛰고 QA 뒤 따로) → `openspec/specs/` 반영 확인. loop.md·review.md·tc.md·`tc/`도 같이 옮겨진다. 새 capability면 기준본 `## Purpose`의 자리표시(TBD) 줄을 델타 `## Purpose` 문장(1단계 5번)으로 바꿔 archive 커밋에 같이 넣는다. OpenSpec이 옮겨 주지 않는다(`after_merge`로 따로 archive할 때도 같다). archive가 「current spec contains scenario(s) not present in the modified block」으로 멈추면(아무 파일도 바뀌지 않는다) 1단계 4번 아래 안내대로 기준본 Scenario 머리줄을 델타와 같게 고치고 다시 archive한다.
 7. `check --change <id> --results <결과 glob>` (merge 기준). 실패하면 고치고 다시. 같은 관문이 3번 연속 실패하면 원인과 함께 보고하고 멈춘다.
 8. 쓸데없는 실패(검사가 틀린 경우)는 loop.md 측정 표에 적는다. 검사 스크립트는 고치지 않는다.
 

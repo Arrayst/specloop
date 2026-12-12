@@ -904,6 +904,167 @@ class SpecPathHeaderTcDocTest(unittest.TestCase):
         self.assertIsNone(specloop.spec_path_of("Feature: c\n# 스펙: a/spec.md\n"))
 
 
+class ArchivedTcDocImportTest(unittest.TestCase):
+    """`tc --scaffold` 가 TC 문서가 없는 Scenario 의 뼈대를 만들 때, 같은 ID 의 TC 문서가 앞서 archive 된 change 에 있으면 그것을 가져온다.
+
+    앞 change 가 만든 Requirement 를 `## MODIFIED` 로 옮기면 안 바뀐 Scenario 까지 이 change 의 Scenario 라 빈 뼈대가 새로 생겼다(채운 문서는 archive 에만 있었다).
+    가져올 때 머리 주석 경로와 「# 스펙」 주석만 지금 스펙으로 맞추고 지문은 그대로 둔다: 안 바뀐 Scenario 는 지문이 지금 스펙과 같고, 바뀐 것은 낡음이다.
+    """
+    CID = "add-login-lock"
+    BASE = f"openspec/changes/{CID}"
+    NEW_SPEC = f"{BASE}/specs/auth/spec.md"
+
+    def setUp(self):
+        self.r = Repo()
+        self.r.write("openspec/specs/auth/spec.md", BASE_AUTH)
+        self.r.commit()
+        self.archive("prior", "2026-12-01", {"SCN-AUTH-0001": 'g1 "lock01" 계정', "SCN-AUTH-0002": 'g2 "unlock01" 계정'})
+        self.r.change(self.CID)
+        self.r.write(self.NEW_SPEC, MODIFIED_DELTA)             # 0001 의 THEN 만 바꾼 MODIFIED, 0002 와 0003 은 안 바꿈
+        for n in (1, 2, 3):
+            self.r.scenario_row(f"| SCN-AUTH-000{n} | server | 자동 | 예 | |", self.CID)
+
+    def tearDown(self):
+        self.r.close()
+
+    def archive(self, cid: str, date: str, givens: dict[str, str | None]) -> None:
+        """앞 change 가 TC 문서를 채워 archive 된 상태: 진짜 --scaffold 로 뼈대를 만들고 Given 을 채운 뒤(None 이면 빈칸 그대로) archive 폴더로 옮긴다."""
+        self.r.change(cid)
+        for sid in givens:
+            self.r.scenario_row(f"| {sid} | server | 자동 | 예 | |", cid)
+        res = self.r.run("tc", "--change", cid, "--scaffold")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        for sid, g in givens.items():          # 앞선 archive 에 같은 문서가 있으면 --scaffold 가 가져오므로, Given 은 늘 줄 하나를 직접 정한다
+            p = f"openspec/changes/{cid}/tc/{sid}.feature"
+            text = self.r.read(p)
+            given = next(l for l in text.split("\n") if l.strip().startswith("Given"))
+            self.r.write(p, text.replace(given, "    Given " + (g if g is not None else "(준비할 상태와 데이터 — 계정·값을 따옴표로 구체적으로)")))
+        dest = self.r.root / "openspec/changes/archive" / f"{date}-{cid}"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(self.r.root / f"openspec/changes/{cid}"), str(dest))
+
+    def arch_feat(self, sid: str, cid: str = "prior", date: str = "2026-12-01") -> str:
+        return f"openspec/changes/archive/{date}-{cid}/tc/{sid}.feature"
+
+    def feat(self, sid: str) -> str:
+        return f"{self.BASE}/tc/{sid}.feature"
+
+    def scaffold(self, *extra: str) -> str:
+        res = self.r.run("tc", "--change", self.CID, "--scaffold", *extra)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        return res.stdout
+
+    def test_unchanged_scenario_gets_the_archived_doc_and_is_usable_right_away(self):
+        before = self.r.read(self.arch_feat("SCN-AUTH-0002"))
+        out = self.scaffold()
+        want = before.replace("# 스펙: openspec/changes/prior/specs/auth/spec.md", f"# 스펙: {self.NEW_SPEC}")
+        self.assertNotEqual(want, before)                                          # 시험이 맞는 걸 본다: 머리 경로는 옛 change 것이었다
+        self.assertEqual(self.r.read(self.feat("SCN-AUTH-0002")), want)            # 머리 경로만 지금 델타로, 나머지는 바이트 그대로
+        self.assertIn('Given g2 "unlock01" 계정', self.r.read(self.feat("SCN-AUTH-0002")))
+        self.assertIn(f"가져옴: {self.arch_feat('SCN-AUTH-0002')} → {self.feat('SCN-AUTH-0002')} (지문 지금)", out)
+        self.assertNotIn("뼈대: " + self.feat("SCN-AUTH-0002"), out)
+        self.assertEqual(self.r.read(self.arch_feat("SCN-AUTH-0002")), before)     # archive 문서는 건드리지 않는다
+        tc = self.r.run("tc", "--change", self.CID).stdout
+        self.assertNotIn("TC 문서: SCN-AUTH-0002", tc)                              # 낡음도 형식 오류도 막힘도 아니다(스펙 문장 그대로라는 주의만 나온다)
+
+    def test_changed_scenario_gets_the_archived_doc_but_stays_stale_with_notes_of_the_new_spec(self):
+        before = self.r.read(self.arch_feat("SCN-AUTH-0001"))
+        out = self.scaffold()
+        doc = self.r.read(self.feat("SCN-AUTH-0001"))
+        self.assertIn(f"가져옴: {self.arch_feat('SCN-AUTH-0001')} → {self.feat('SCN-AUTH-0001')} (지문 낡음", out)
+        self.assertIn("tc --stamp SCN-AUTH-0001", out)
+        self.assertIn("# 스펙 THEN: the account is locked for 30 minutes", doc)    # 주석은 지금 스펙 문장
+        self.assertNotIn("# 스펙 THEN: the account is locked\n", doc)
+        self.assertIn("      전: the account is locked", out)                      # 바뀐 문장을 전, 지금으로 보인다
+        self.assertIn("      지금: the account is locked for 30 minutes", out)
+        stamp = lambda t: next(w for w in t.split() if w.startswith("@spec-"))
+        self.assertEqual(stamp(doc), stamp(before))                                # 지문은 가져온 그대로
+        self.assertIn('Given g1 "lock01" 계정', doc)                                # 단계도 그대로(사람이 다시 맞춘다)
+        self.assertIn("Then the account is locked\n", doc)
+        tc = self.r.run("tc", "--change", self.CID).stdout
+        self.assertIn("SCN-AUTH-0001 스펙 Scenario 가 바뀌었다", tc)                  # 낡음 점검은 그대로 남는다
+
+    def test_scenario_without_an_archived_doc_still_gets_the_blank_skeleton(self):
+        out = self.scaffold()
+        doc = self.r.read(self.feat("SCN-AUTH-0003"))
+        self.assertIn("뼈대: " + self.feat("SCN-AUTH-0003"), out)
+        self.assertNotIn("가져옴: " + self.arch_feat("SCN-AUTH-0003"), out)
+        self.assertRegex(doc, r"(?m)^    Given \(.*\)$")
+        self.assertTrue(doc.startswith("# specloop TC 문서"))
+
+    def test_no_archive_folder_at_all_still_gets_skeletons(self):
+        shutil.rmtree(self.r.root / "openspec/changes/archive")
+        out = self.scaffold()
+        for n in (1, 2, 3):
+            self.assertIn("뼈대: " + self.feat(f"SCN-AUTH-000{n}"), out)
+        self.assertNotIn("가져옴", out)
+
+    def test_two_archived_candidates_use_the_most_recent_by_folder_date(self):
+        self.archive("older", "2026-11-01", {"SCN-AUTH-0002": "OLDER 준비"})       # 나중에 만들었지만 날짜는 앞선 archive
+        out = self.scaffold()
+        doc = self.r.read(self.feat("SCN-AUTH-0002"))
+        self.assertIn('Given g2 "unlock01" 계정', doc)
+        self.assertNotIn("OLDER", doc)
+        self.assertIn("가져옴: " + self.arch_feat("SCN-AUTH-0002"), out)
+        self.archive("newest", "2026-12-20", {"SCN-AUTH-0002": "NEWEST 준비"})
+        self.r.run("tc", "--change", self.CID, "--scaffold")                        # 이미 문서가 있으니 안 바뀐다
+        self.assertIn('Given g2 "unlock01" 계정', self.r.read(self.feat("SCN-AUTH-0002")))
+        (self.r.root / self.feat("SCN-AUTH-0002")).unlink()
+        out = self.scaffold()
+        self.assertIn("NEWEST", self.r.read(self.feat("SCN-AUTH-0002")))            # 문서를 지우고 다시 하면 이제 가장 최근 것
+        self.assertIn("가져옴: " + self.arch_feat("SCN-AUTH-0002", "newest", "2026-12-20"), out)
+
+    def test_other_active_changes_tc_docs_are_not_imported(self):
+        self.r.write("openspec/changes/other-change/tc/SCN-AUTH-0003.feature", "Given FROM-OTHER\n")    # 아직 정해지지 않은 문서
+        out = self.scaffold()
+        self.assertNotIn("FROM-OTHER", self.r.read(self.feat("SCN-AUTH-0003")))
+        self.assertIn("뼈대: " + self.feat("SCN-AUTH-0003"), out)
+
+    def test_existing_doc_is_not_replaced_by_the_archived_one(self):
+        mine = self.r.read(self.arch_feat("SCN-AUTH-0002")).replace("# 스펙: openspec/changes/prior/specs/auth/spec.md",
+                                                                      f"# 스펙: {self.NEW_SPEC}").replace("g2 \"unlock01\"", "MINE")
+        self.r.write(self.feat("SCN-AUTH-0002"), mine)
+        out = self.scaffold()
+        self.assertEqual(self.r.read(self.feat("SCN-AUTH-0002")), mine)
+        self.assertNotIn("가져옴: " + self.arch_feat("SCN-AUTH-0002"), out)
+        self.assertIn("가져옴: " + self.arch_feat("SCN-AUTH-0001"), out)           # 문서가 없는 것만 가져온다
+
+    def test_given_option_keeps_filled_given_of_imported_docs_and_fills_blank_ones(self):
+        out = self.scaffold("--given", "공통 준비")
+        self.assertIn('Given g2 "unlock01" 계정', self.r.read(self.feat("SCN-AUTH-0002")))
+        self.assertNotIn("공통 준비", self.r.read(self.feat("SCN-AUTH-0002")))
+        self.assertIn("Given 공통 준비", self.r.read(self.feat("SCN-AUTH-0003")))    # 새 뼈대는 지금처럼
+        self.assertIn("채움 1개, 건너뜀 2개", out)                                  # 가져온 둘은 Given 이 이미 채워져 있다
+        self.archive("blank", "2026-12-05", {"SCN-AUTH-0002": None})               # Given 이 빈칸인 채 archive 된 문서는 --given 으로 채운다
+        (self.r.root / self.feat("SCN-AUTH-0002")).unlink()
+        out = self.scaffold("--given", "공통 준비")
+        self.assertIn("가져옴: " + self.arch_feat("SCN-AUTH-0002", "blank", "2026-12-05"), out)
+        self.assertIn("준비 채움: " + self.feat("SCN-AUTH-0002"), out)
+        self.assertIn("Given 공통 준비", self.r.read(self.feat("SCN-AUTH-0002")))
+
+    def test_crlf_archived_doc_stays_crlf(self):
+        for n in (1, 2):
+            p = self.arch_feat(f"SCN-AUTH-000{n}")
+            self.r.write(p, self.r.read(p).replace("\n", "\r\n"))
+        self.scaffold()
+        doc = self.r.read(self.feat("SCN-AUTH-0002"))
+        self.assertEqual(doc.count("\n"), doc.count("\r\n"), repr(doc))
+        self.assertIn(f"# 스펙: {self.NEW_SPEC}\r\n", doc)
+        doc = self.r.read(self.feat("SCN-AUTH-0001"))                              # 낡은 문서의 주석을 다시 써도 줄 끝은 CRLF
+        self.assertEqual(doc.count("\n"), doc.count("\r\n"), repr(doc))
+
+    def test_scaffold_on_an_archived_change_only_looks_at_older_archives(self):
+        self.r.change("late")
+        self.r.scenario_row("| SCN-AUTH-0001 | server | 자동 | 예 | |", "late")
+        shutil.move(str(self.r.root / "openspec/changes/late"), str(self.r.root / "openspec/changes/archive/2026-12-02-late"))
+        self.archive("later", "2026-12-09", {"SCN-AUTH-0001": "LATER 준비"})        # 이 change 보다 뒤에 archive 된 문서
+        res = self.r.run("tc", "--change", "late", "--scaffold")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        doc = self.r.read("openspec/changes/archive/2026-12-02-late/tc/SCN-AUTH-0001.feature")
+        self.assertIn('Given g1 "lock01" 계정', doc)
+        self.assertNotIn("LATER", doc)
+
+
 class ScreenlessManualTcDocTest(unittest.TestCase):
     """화면 없는 수동 Scenario(채점 스크립트, 명령줄 도구): TC 문서 조작은 시험자가 터미널에서 하는 일로 쓴다.
 

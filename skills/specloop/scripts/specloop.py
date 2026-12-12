@@ -1953,6 +1953,7 @@ AUDIT_VERDICTS = ("맞음", "약함", "틀린 연결", "무의미")
 ASSERT_RE = re.compile(r"assert|expect|verify|should|\.to(Be|Equal|Have|Contain|Throw)|isEqualTo|isTrue|isFalse"
                        r"|isNull|isNotNull|hasSize|contains|then\(|must|require\(|check\(", re.I)
 TEST_START_RE = re.compile(r"@Test\b|^\s*(it|test|testWidgets|describe|scenario)\s*\(|^\s*def test_|^\s*(async\s+)?fun\s|^\s*@ParameterizedTest")
+AUDIT_WINDOW = 60       # test_asserts 가 ID 줄부터 단정을 읽는 줄 수. 같은 시험으로 묶는 범위도 이 안이다(audit_groups)
 IMPORT_RE = re.compile(r"^\s*(import\b|from\s+\S+\s+import\b)")     # 줄머리 import 꼴은 단정 아님 (import { expect } … 등)
 # 접힌 import 의 첫 줄: `import {`(prettier 가 긴 import 를 접은 꼴, `const {` … `} = require(…)` 도), Python `from x import (`
 FOLDED_IMPORT_RE = re.compile(r"^\s*(?:(?:import|const|let|var)\b[^'\"=]*\{[^}]*|from\s+\S+\s+import\s*\([^)]*)$")
@@ -1960,9 +1961,28 @@ FOLDED_IMPORT_RE = re.compile(r"^\s*(?:(?:import|const|let|var)\b[^'\"=]*\{[^}]*
 # require(조건)이나 단정 안에 든 `expect(() => require('./x')).toThrow()` 는 단정이다(줄 어디에든 require(' 가 있다고 빼지 않는다)
 REQUIRE_RE = re.compile(r"^\s*(?:(?:const|let|var)\b[^=]*=\s*)?(?:await\s+)?require\s*\(\s*['\"`][^'\"`]*['\"`]\s*\)"
                         r"(?:\.\w+)*\s*;?\s*(?://.*)?$")
+# 시험 시작 줄 바로 위에 이어 붙은 줄: 주석(`// SCN-… 설명`, `# …`, `/** … */`)과 어노테이션(`@DisplayName(…)`, `@pytest.mark.x`)
+LEAD_RE = re.compile(r"^\s*(//|#|/\*|\*|@)")
 
 
-def test_asserts(prof: Profile, loc: str, limit: int = 60) -> list[str]:
+def test_regions(lines: list[str]) -> list[int]:
+    """줄(0부터)마다 그 줄이 속한 시험의 시작 줄 번호(1부터). 시험 시작 줄(TEST_START_RE)부터 다음 시험 시작 앞까지가 한 시험이고,
+    시작 줄 바로 위에 이어 붙은 주석, 어노테이션 줄(LEAD_RE)은 아래 시험의 것이다(`// SCN-… 설명` 바로 아래가 시험 이름인 꼴).
+    첫 시험 앞의 줄(파일 머리 주석 등)은 0 이다. 같은 시험인지 가리는 데만 쓴다(단정을 읽는 범위는 test_asserts 가 따로 정한다)."""
+    starts = [bool(TEST_START_RE.search(ln)) for ln in lines]
+    region, cur = [], 0
+    for i, s in enumerate(starts):
+        cur = i + 1 if s else cur
+        region.append(cur)
+    for i, s in enumerate(starts):
+        j = i - 1
+        while s and j >= 0 and not starts[j] and LEAD_RE.match(lines[j]):
+            region[j] = i + 1
+            j -= 1
+    return region
+
+
+def test_asserts(prof: Profile, loc: str, limit: int = AUDIT_WINDOW) -> list[str]:
     """file:line(Scenario ID 를 적은 줄)부터 다음 테스트 시작 전까지의 단정 줄. import, require 가져오기 줄은 세지 않는다
     (접힌 import 는 닫는 줄까지). 줄 어디에 require(' 가 있다고 빼지 않는다: 단정 안에 든 것은 단정이다."""
     f, _, n = loc.rpartition(":")
@@ -2015,6 +2035,38 @@ def audit_pairs(prof: Profile, cids: list[str], results: list[str] | None) -> di
     return pairs
 
 
+def audit_groups(prof: Profile, pairs: dict[tuple[str, str], dict]) -> dict[tuple[str, str], list[str]]:
+    """연결 쌍을 표본의 한 쌍으로 묶는다(제보 29). 연결(link_tests)은 ID 가 든 줄마다 하나라 같은 시험의 설명 주석과 시험 이름,
+    시험 이름과 본문 주석이 따로 연결이 된다. 같은 Scenario, 같은 파일, 같은 시험(test_regions)의 연결을 한 쌍으로 센다.
+    연결과 tc, check 의 판정은 줄 단위 그대로다. 대표는 시험 안(시작 줄부터)의 첫 ID 줄이라 그 줄부터 단정을 읽으면 시험 전체가 읽히고,
+    시험 위 주석에만 ID 가 있으면 그 줄이다. 묶는 것은 시험 시작 줄을 알아본 시험 안이고 단정을 읽는 범위(AUDIT_WINDOW) 안일 때만이다:
+    첫 시험 앞(파일 머리 주석)과 시험 시작 줄을 못 알아보는 언어, 시험에서 멀리 떨어진 주석(파일 끝 안내 등)은 줄마다 따로 둔다(옛 동작 그대로).
+    반환: (Scenario, 대표 file:line) → 묶인 file:line 들(줄 번호순)."""
+    num = lambda loc: int(loc.rpartition(":")[2])
+    regions: dict[str, list[int]] = {}
+    by: dict[tuple, list[str]] = {}
+    for sid, loc in pairs:
+        f = loc.rpartition(":")[0]
+        if f not in regions:
+            regions[f] = test_regions((read_text(prof.root / f) or "").split("\n"))
+        reg = regions[f]
+        start = reg[num(loc) - 1] if 0 < num(loc) <= len(reg) and reg[num(loc) - 1] > 0 else loc     # 시험을 못 알아본 줄은 묶지 않는다
+        by.setdefault((sid, f, start), []).append(loc)
+    groups = {}
+    for (sid, _, start), locs in by.items():
+        locs.sort(key=num)
+        parts = [[locs[0]]]
+        for l in locs[1:]:
+            if num(l) - num(parts[-1][0]) < AUDIT_WINDOW:
+                parts[-1].append(l)
+            else:
+                parts.append([l])
+        for part in parts:
+            inside = [l for l in part if isinstance(start, int) and num(l) >= start]
+            groups[(sid, (inside or part)[0])] = part
+    return groups
+
+
 AUDIT_AUTO_MEMO = "단정 줄 없음"       # 표본을 뽑을 때 기계가 채우는 메모. 사람이 쓴 것이 아니다
 
 
@@ -2056,9 +2108,10 @@ def cmd_audit(prof: Profile, cids: list[str], n: int, seed: int | None, results:
     dead = [audit_key(r) for r in old if audit_dead(prof, r)]
     keep = {audit_key(r): r for r in old if audit_key(r) not in dead}
     pairs = audit_pairs(prof, cids, results)
-    fresh = sorted(k for k in pairs if k not in keep)
+    groups = audit_groups(prof, pairs)                            # 같은 시험 안의 ID 줄은 한 쌍
+    fresh = sorted(k for k, locs in groups.items() if not any((k[0], l) in keep for l in locs))     # 표에 그 시험의 줄이 하나라도 있으면 새로 안 뽑는다
     pick = random.Random(seed).sample(fresh, min(n, len(fresh)))
-    bare = {k for k in pairs if not test_asserts(prof, k[1])}     # 단정 줄이 안 보이는 연결 (다른 시험을 가리키는 주석 등)
+    bare = {k for k in groups if not test_asserts(prof, k[1])}    # 단정 줄이 안 보이는 연결 (다른 시험을 가리키는 주석 등)
     rows = list(keep.items()) + [(k, {"판정": "", "메모": AUDIT_AUTO_MEMO if k in bare else ""}) for k in sorted(pick)]
     lines = ["# 표본 감사 — Scenario 「그러면」 ↔ 테스트 단정", "",
              f"`specloop tc --audit` 가 연결된 (Scenario, 테스트) 쌍에서 뽑았다. 판정 칸에 {' · '.join(AUDIT_VERDICTS)} 중 하나를 적는다.",
@@ -2078,7 +2131,17 @@ def cmd_audit(prof: Profile, cids: list[str], n: int, seed: int | None, results:
             lines += ["단정:"] + [f"- `{x}`" for x in test_asserts(prof, loc) or ["(단정으로 보이는 줄 없음)"]]
         lines.append("")
     write_utf8(out, "\n".join(lines))
-    print(f"표본 감사: {out} · 새 표본 {len(pick)} (연결 쌍 {len(pairs)} · 이미 표에 {len(keep)})")
+    print(f"표본 감사: {out} · 새 표본 {len(pick)} (연결 쌍 {len(groups)} · 이미 표에 {len(keep)})")
+    if len(groups) != len(pairs):
+        print(f"같은 시험 안의 ID 줄은 한 쌍으로 센다(ID 를 적은 줄 {len(pairs)} → 쌍 {len(groups)}).")
+    twice = [(k[0], [l for l in locs if (k[0], l) in keep]) for k, locs in sorted(groups.items())
+             if sum((k[0], l) in keep for l in locs) > 1]
+    if twice:                                                     # 옛 판이 한 시험을 줄마다 뽑아 표에 올린 것: 지우지 않고 알린다
+        print(f"표에 같은 시험의 ID 줄이 따로 올라 있는 것 {len(twice)}쌍(옛 판이 줄마다 뽑았다). 지우지 않았고 집계에는 줄마다 센다. 판정은 같게 적는다:")
+        for sid, locs in twice[:10]:
+            print(f"  {sid} " + ", ".join(f"`{l}`" for l in locs))
+        if len(twice) > 10:
+            print(f"  … 외 {len(twice) - 10}")
     if keep and pick:
         print(f"이미 있는 표 {len(keep)}줄에 새 표본 {len(pick)}쌍을 더했다(`--audit` 은 부를 때마다 더한다). "
               "집계만 볼 때는 `tc --change <id>` 만 부르고, 새 표본 없이 표만 정리할 때는 `--audit 0` 을 쓴다. "

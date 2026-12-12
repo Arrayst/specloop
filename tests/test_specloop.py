@@ -1693,6 +1693,127 @@ class AuditTest(unittest.TestCase):
         finally:
             r.close()
 
+    # ---- 같은 시험 안의 ID 줄은 한 쌍 (제보 29)
+
+    def _audit_pairs(self, files: dict[str, str], table: list[tuple[str, str]] | None = None, n: int = 12) -> tuple[str, list[str], str]:
+        """files 를 시험 파일로 두고 `tc --audit n` 을 부른다. table 이 있으면 부르기 전에 표에 (file:line, 판정) 줄을 미리 둔다(옛 판이 뽑은 표).
+        (출력, 표본 표의 「테스트」 칸 목록, tc-audit.md 전체)"""
+        r = Repo()
+        try:
+            r.change()
+            for f, body in files.items():
+                r.write(f, body)
+            r.junit(("SCN-AUTH-0001", "pass"))
+            if table:
+                rows = "".join(f"| SCN-AUTH-0001 | `{loc}` | {v} |  |\n" for loc, v in table)
+                r.write(self.AUDIT_FILE, "# 표본 감사\n\n## 표본\n\n| Scenario | 테스트 | 판정 | 메모 |\n|---|---|---|---|\n" + rows + "\n## 내용\n\n")
+            out = r.run("tc", "--change", "add-login-lock", "--audit", str(n), "--seed", "1").stdout
+            doc = r.read(self.AUDIT_FILE)
+            locs = [l.split("|")[2].strip().strip("`") for l in doc.split("## 내용")[0].splitlines() if l.startswith("| SCN-AUTH-0001")]
+            return out, locs, doc
+        finally:
+            r.close()
+
+    DART = "server/src/test/lock_test.dart"
+    DART_BODY = ("void main() {\n  group('lock', () {\n"
+                 "    // SCN-AUTH-0001 5회 실패하면 잠긴다\n"
+                 "    testWidgets('SCN-AUTH-0001 잠금', (tester) async {\n"
+                 "      expect(find.text('잠김'), findsOneWidget);\n"
+                 "    });\n  });\n}\n")
+
+    def test_audit_picks_one_pair_for_comment_above_test_name(self):
+        """제보 29: 시험 위 설명 주석에도 시험 이름에도 같은 ID 가 있으면 같은 시험이다. 한 쌍으로 뽑고 시험 이름 줄(시험 안의 첫 ID 줄)이 대표다."""
+        out, locs, doc = self._audit_pairs({self.DART: self.DART_BODY})
+        self.assertEqual(locs, [f"{self.DART}:4"])
+        self.assertIn("새 표본 1 (연결 쌍 1 · 이미 표에 0)", out)
+        self.assertIn("같은 시험 안의 ID 줄은 한 쌍으로 센다(ID 를 적은 줄 2 → 쌍 1)", out)
+        self.assertIn("- `5: expect(find.text('잠김'), findsOneWidget);`", doc)        # 대표 줄에서 시험 전체의 단정이 읽힌다
+        self.assertNotIn("단정 줄이 안 보이는", out)
+
+    def test_audit_picks_one_pair_for_comment_below_test_name(self):
+        """시험 이름에 ID 가 있고 그 아래 본문 주석에 같은 ID 가 한 번 더 있어도 한 쌍이다(이름 줄이 대표)."""
+        out, locs, doc = self._audit_pairs({"server/src/test/web/lock.spec.js": (
+            "it('SCN-AUTH-0001 잠금', () => {\n  // SCN-AUTH-0001 5회 실패하면 잠긴다\n  expect(locked()).toBe(true);\n});\n")})
+        self.assertEqual(locs, ["server/src/test/web/lock.spec.js:1"])
+        self.assertIn("(ID 를 적은 줄 2 → 쌍 1)", out)
+        self.assertIn("- `3: expect(locked()).toBe(true);`", doc)
+
+    def test_audit_picks_one_pair_when_annotation_sits_between_comment_and_name(self):
+        """Java: 주석, @Test, @DisplayName(ID) 순서면 @Test 가 두 줄 사이에 있어도 한 시험이다. 시험 안(@Test 아래)의 줄이 대표다."""
+        out, locs, doc = self._audit_pairs({"server/src/test/LockTest.java": (
+            "class LockTest {\n  // SCN-AUTH-0001 5회 실패하면 잠긴다\n  @Test\n  @DisplayName(\"SCN-AUTH-0001 잠금\")\n"
+            "  void lock() {\n    assertThat(locked()).isTrue();\n  }\n}\n")})
+        self.assertEqual(locs, ["server/src/test/LockTest.java:4"])
+        self.assertIn("(ID 를 적은 줄 2 → 쌍 1)", out)
+        self.assertIn("- `6: assertThat(locked()).isTrue();`", doc)
+
+    def test_audit_keeps_different_tests_as_separate_pairs(self):
+        """다른 시험의 ID 줄은 묶지 않는다: 사이에 다른 시험이 낀 같은 ID 두 곳, 붙어 있는 한 줄짜리 시험 둘, 앞 시험 본문 끝 주석과 다음 시험
+        이름, 파일 머리 주석과 시험 이름. 연결 줄 8개가 그대로 8쌍이고 묶음 안내도 없다."""
+        out, locs, _ = self._audit_pairs({
+            "server/src/test/web/between.spec.js":
+                "it('SCN-AUTH-0001 5회 실패 잠금', () => {\n  expect(a).toBe(1);\n});\nit('다른 시험', () => {\n  expect(b).toBe(2);\n});\n"
+                "it('끝 시험', () => {\n  // SCN-AUTH-0001 여기도\n  expect(c).toBe(3);\n});\n",
+            "server/src/test/web/adjacent.spec.js":
+                "it('SCN-AUTH-0001 5회 잠김', () => expect(lock(5)).toBe(true));\n"
+                "it('SCN-AUTH-0001 4회 안 잠김', () => expect(lock(4)).toBe(false));\n",
+            "server/src/test/web/tail.spec.js":
+                "it('5회 잠금', () => {\n  expect(lock(5)).toBe(true);  // SCN-AUTH-0001\n});\n"
+                "it('SCN-AUTH-0001 4회', () => {\n  expect(lock(4)).toBe(false);\n});\n",
+            "server/src/test/web/head.spec.js":
+                "// 서버가 잠금을 맡는다(LockTest SCN-AUTH-0001)\nimport { expect } from 'vitest'\nconst a = 1\nconst b = 2\n"
+                "it('SCN-AUTH-0001 잠금', () => {\n  expect(a).toBe(1);\n});\n"})
+        base = "server/src/test/web/"
+        self.assertEqual(sorted(locs), sorted([base + x for x in (
+            "between.spec.js:1", "between.spec.js:8", "adjacent.spec.js:1", "adjacent.spec.js:2",
+            "tail.spec.js:2", "tail.spec.js:4", "head.spec.js:1", "head.spec.js:5")]))
+        self.assertIn("(연결 쌍 8 · 이미 표에 0)", out)
+        self.assertNotIn("한 쌍으로 센다", out)
+        self.assertIn("단정 줄이 안 보이는 연결 1 (표본 밖 포함)", out)                 # 머리 주석 줄은 따로 알린다(제보 17 그대로)
+        self.assertIn("  SCN-AUTH-0001 `server/src/test/web/head.spec.js:1`", out)
+
+    def test_audit_groups_only_inside_a_recognized_test_within_the_read_window(self):
+        """시험 시작 줄을 못 알아보는 언어(Go)와, 시험에서 단정 읽는 범위(60줄) 밖으로 떨어진 주석(파일 끝 안내)은 묶지 않는다(옛 동작 그대로).
+        묶어 버리면 서로 다른 시험, 다른 시험을 가리키는 주석이 한 쌍에 가려진다."""
+        filler = "".join(f"  const v{i} = {i};\n" for i in range(70))
+        out, locs, _ = self._audit_pairs({
+            "server/src/test/lock_test.go":
+                "func TestLock(t *testing.T) {\n  // SCN-AUTH-0001 5회\n  check(lock(5))\n}\nfunc TestUnlock(t *testing.T) {\n  // SCN-AUTH-0001 4회\n  check(lock(4))\n}\n",
+            "server/src/test/web/footer.spec.js":
+                "it('SCN-AUTH-0001 잠금', () => {\n  expect(a).toBe(1);\n" + filler + "});\n// 서버가 잠금을 맡는다(LockTest SCN-AUTH-0001)\n"})
+        base = "server/src/test/"
+        self.assertEqual(sorted(locs), sorted([base + "lock_test.go:2", base + "lock_test.go:6",
+                                               base + "web/footer.spec.js:1", base + "web/footer.spec.js:74"]))
+        self.assertNotIn("한 쌍으로 센다", out)
+
+    def test_audit_does_not_pick_same_test_again_when_old_table_has_its_lines(self):
+        """옛 판이 한 시험을 두 줄(:3 주석, :4 이름)로 따로 뽑아 표에 올렸다. 표에 그 시험의 줄이 있으면 같은 시험을 새로 뽑지 않고,
+        표의 줄은 판정과 함께 그대로 둔다. 다른 시험은 그대로 새 표본이 된다."""
+        other = {"server/src/test/web/other.spec.js": "it('SCN-AUTH-0001 다른 화면', () => {\n  expect(a).toBe(1);\n});\n"}
+        out, locs, doc = self._audit_pairs({self.DART: self.DART_BODY, **other}, table=[(f"{self.DART}:3", "맞음"), (f"{self.DART}:4", "약함")])
+        self.assertEqual(sorted(locs), sorted([f"{self.DART}:3", f"{self.DART}:4", "server/src/test/web/other.spec.js:1"]))
+        table = doc.split("## 내용")[0]
+        self.assertIn(f"| SCN-AUTH-0001 | `{self.DART}:3` | 맞음 |", table)           # 판정한 줄은 지우지 않는다
+        self.assertIn(f"| SCN-AUTH-0001 | `{self.DART}:4` | 약함 |", table)
+        self.assertIn("새 표본 1 (연결 쌍 2 · 이미 표에 2)", out)
+        self.assertIn("표에 같은 시험의 ID 줄이 따로 올라 있는 것 1쌍", out)               # 집계에 줄마다 세어지는 것을 알린다
+        self.assertIn(f"  SCN-AUTH-0001 `{self.DART}:3`, `{self.DART}:4`", out)
+        # 표에 한 줄만 있어도(주석 줄이든 이름 줄이든) 그 시험의 다른 줄을 새로 뽑지 않는다
+        for loc in (f"{self.DART}:3", f"{self.DART}:4"):
+            out, locs, _ = self._audit_pairs({self.DART: self.DART_BODY}, table=[(loc, "맞음")])
+            self.assertEqual(locs, [loc])
+            self.assertIn("새 표본 0 (연결 쌍 1 · 이미 표에 1)", out)
+            self.assertNotIn("표에 같은 시험의 ID 줄이 따로", out)
+
+    def test_audit_bare_notice_counts_a_test_once(self):
+        """단정 줄이 안 보이는 연결도 같은 시험을 두 번 세지 않는다(주석 줄과 시험 이름 줄이 한 연결)."""
+        out, locs, doc = self._audit_pairs({"server/src/test/web/nocheck.spec.js": (
+            "// SCN-AUTH-0001 5회 실패하면 잠긴다\nit('SCN-AUTH-0001 잠금 화면', async () => {\n  await page.goto('/lock');\n});\n")})
+        self.assertEqual(locs, ["server/src/test/web/nocheck.spec.js:2"])
+        self.assertIn("단정 줄이 안 보이는 연결 1 (표본 밖 포함)", out)
+        self.assertIn("  SCN-AUTH-0001 `server/src/test/web/nocheck.spec.js:2`", out)
+        self.assertIn("| SCN-AUTH-0001 | `server/src/test/web/nocheck.spec.js:2` |  | 단정 줄 없음 |", doc)
+
     AUDIT_NOTE = "커밋하지 않는 작업 파일"
 
     def _audit_repo(self) -> "Repo":

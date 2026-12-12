@@ -1064,6 +1064,124 @@ class ArchivedTcDocImportTest(unittest.TestCase):
         self.assertIn('Given g1 "lock01" 계정', doc)
         self.assertNotIn("LATER", doc)
 
+    # ---- 같은 ID 를 다른 뜻으로 다시 쓴 Scenario(리뷰 8회차 4-1)와 가져올 문서를 고르는 법(4-3) ----
+
+    OTHER_0002 = ("#### Scenario: SCN-AUTH-0002 rate limit per ip\n- **WHEN** one ip sends 100 requests in a minute\n"
+                  "- **THEN** the ip is blocked for an hour")
+
+    def reuse_0002_for_another_scenario(self, scenario: str | None = None) -> None:
+        """새 change 가 앞 change 와 같은 ID SCN-AUTH-0002 를 전혀 다른 Scenario 에 쓴다(병렬 change 둘이 같은 다음 번호를 쓴 꼴)."""
+        spec = self.r.read(self.NEW_SPEC)
+        old = "#### Scenario: SCN-AUTH-0002 unlock after timeout\n- **WHEN** 30 minutes pass\n- **THEN** the account is unlocked"
+        self.assertIn(old, spec)
+        self.r.write(self.NEW_SPEC, spec.replace(old, scenario or self.OTHER_0002))
+
+    def not_imported(self, sid: str = "SCN-AUTH-0002") -> str:
+        return f"가져오지 않음: {self.arch_feat(sid)}(문장이 하나도 안 겹쳐 다른 Scenario 로 봄)"
+
+    def test_id_reused_for_another_scenario_gets_a_blank_skeleton_and_says_why(self):
+        archived = self.r.read(self.arch_feat("SCN-AUTH-0002"))
+        self.reuse_0002_for_another_scenario()
+        out = self.scaffold()
+        doc = self.r.read(self.feat("SCN-AUTH-0002"))
+        self.assertIn(self.not_imported(), out)
+        self.assertIn("뼈대: " + self.feat("SCN-AUTH-0002"), out)
+        self.assertNotIn("가져옴: " + self.arch_feat("SCN-AUTH-0002"), out)
+        self.assertNotIn("unlock01", doc)                                           # 앞 change 의 Given 이 안 따라온다
+        self.assertRegex(doc, r"(?m)^    Given \(.*\)$")
+        self.assertTrue(doc.startswith("# specloop TC 문서"))
+        self.assertIn("# 스펙 WHEN: one ip sends 100 requests in a minute", doc)    # 새 뼈대는 지금 스펙 문장
+        self.assertEqual(self.r.read(self.arch_feat("SCN-AUTH-0002")), archived)    # archive 문서는 건드리지 않는다
+        (self.r.root / self.feat("SCN-AUTH-0002")).unlink()                         # 지우고 다시 해도 빈 뼈대로 돌아온다(전에는 같은 문서를 또 가져왔다)
+        out = self.scaffold()
+        self.assertIn(self.not_imported(), out)
+        self.assertNotIn("unlock01", self.r.read(self.feat("SCN-AUTH-0002")))
+
+    def test_other_scenario_does_not_stop_the_others_from_being_imported(self):
+        self.reuse_0002_for_another_scenario()
+        out = self.scaffold()
+        self.assertIn(f"가져옴: {self.arch_feat('SCN-AUTH-0001')} → {self.feat('SCN-AUTH-0001')} (지문 낡음", out)    # 제보 39번 꼴: THEN 만 바뀐 것은 WHEN 이 겹쳐 그대로 가져온다
+        self.assertIn('Given g1 "lock01" 계정', self.r.read(self.feat("SCN-AUTH-0001")))
+        self.assertIn("뼈대: " + self.feat("SCN-AUTH-0003"), out)                   # 앞 change 에 문서가 없는 것은 늘 빈 뼈대
+        self.assertNotIn("가져오지 않음: " + self.arch_feat("SCN-AUTH-0001"), out)
+        self.assertNotIn("가져오지 않음: " + self.arch_feat("SCN-AUTH-0003"), out)
+
+    def test_one_shared_sentence_is_enough_to_keep_importing_a_changed_scenario(self):
+        self.reuse_0002_for_another_scenario("#### Scenario: SCN-AUTH-0002 unlock after an hour\n"
+                                             "- **WHEN** 60 minutes pass\n- **THEN** the account is unlocked")      # WHEN 은 달라지고 THEN 은 그대로
+        out = self.scaffold()
+        self.assertIn(f"가져옴: {self.arch_feat('SCN-AUTH-0002')} → {self.feat('SCN-AUTH-0002')} (지문 낡음", out)
+        self.assertNotIn("가져오지 않음", out)
+        self.assertIn('Given g2 "unlock01" 계정', self.r.read(self.feat("SCN-AUTH-0002")))
+        self.assertIn("# 스펙 WHEN: 60 minutes pass", self.r.read(self.feat("SCN-AUTH-0002")))
+
+    def test_sentences_are_compared_ignoring_spacing(self):
+        self.reuse_0002_for_another_scenario("#### Scenario: SCN-AUTH-0002 unlock after timeout again\n"
+                                             "- **WHEN** one ip sends 100 requests\n- **THEN**   the account   is  unlocked")
+        out = self.scaffold()
+        self.assertIn("가져옴: " + self.arch_feat("SCN-AUTH-0002"), out)
+        self.assertNotIn("가져오지 않음", out)
+
+    def test_other_scenario_check_reads_crlf_notes_and_skeleton_takes_given(self):
+        p = self.arch_feat("SCN-AUTH-0002")
+        self.r.write(p, self.r.read(p).replace("\n", "\r\n"))
+        self.reuse_0002_for_another_scenario()
+        out = self.scaffold("--given", "공통 준비")
+        self.assertIn(self.not_imported(), out)
+        doc = self.r.read(self.feat("SCN-AUTH-0002"))
+        self.assertIn("Given 공통 준비", doc)                                        # 새 뼈대는 --given 을 받는다
+        self.assertNotIn("\r", doc)
+        self.assertNotIn("unlock01", doc)
+
+    def strip_spec_notes(self, sid: str) -> None:
+        """「# 스펙 WHEN/THEN」 주석이 없던 옛 판 TC 문서로 만든다."""
+        p = self.arch_feat(sid)
+        text = self.r.read(p)
+        old = "".join(l for l in text.splitlines(keepends=True) if not l.strip().startswith("# 스펙 "))
+        self.assertNotEqual(old, text)
+        self.r.write(p, old)
+
+    def test_old_doc_without_spec_notes_is_imported_and_a_stale_one_gets_a_hint(self):
+        for sid in ("SCN-AUTH-0001", "SCN-AUTH-0002"):
+            self.strip_spec_notes(sid)
+        out = self.scaffold()
+        hint = "다른 뜻이면 이 문서를 지우고 직접 쓴다"
+        line = lambda sid: next(l for l in out.split("\n") if l.startswith(f"  가져옴: {self.arch_feat(sid)}"))
+        self.assertIn("(지문 낡음", line("SCN-AUTH-0001"))                           # 주석이 없어 같은 뜻인지 못 가리니 지금처럼 가져오고
+        self.assertIn(hint, line("SCN-AUTH-0001"))                                  # 가져온 줄 끝에 안내
+        self.assertIn("(지문 지금)", line("SCN-AUTH-0002"))
+        self.assertNotIn(hint, line("SCN-AUTH-0002"))                               # 지문이 지금 스펙과 같으면 같은 뜻이라 안내가 필요 없다
+        self.assertNotIn("가져오지 않음", out)
+
+    def test_old_doc_without_spec_notes_is_imported_even_when_the_id_was_reused(self):
+        self.strip_spec_notes("SCN-AUTH-0002")
+        self.reuse_0002_for_another_scenario()
+        out = self.scaffold()
+        self.assertIn("가져옴: " + self.arch_feat("SCN-AUTH-0002"), out)            # 같은 뜻인지 가릴 문장이 없다: 안내만
+        self.assertIn("다른 뜻이면 이 문서를 지우고 직접 쓴다", out)
+        self.assertNotIn("가져오지 않음", out)
+
+    def test_stale_doc_with_notes_that_share_a_sentence_has_no_hint(self):
+        out = self.scaffold()
+        self.assertIn("(지문 낡음", out)
+        self.assertNotIn("다른 뜻이면 이 문서를 지우고", out)
+
+    def test_empty_latest_candidate_falls_back_to_an_older_readable_doc(self):
+        self.r.write(self.arch_feat("SCN-AUTH-0002", "emptydoc", "2026-12-02"), "")           # 가장 최근 후보가 빈 파일
+        self.r.write(self.arch_feat("SCN-AUTH-0002", "spaces", "2026-12-03"), "\n  \n")      # 공백뿐인 파일도 문서가 아니다
+        out = self.scaffold()
+        self.assertIn(f"가져옴: {self.arch_feat('SCN-AUTH-0002')} → {self.feat('SCN-AUTH-0002')} (지문 지금)", out)
+        self.assertIn('Given g2 "unlock01" 계정', self.r.read(self.feat("SCN-AUTH-0002")))
+        self.assertNotIn("뼈대: " + self.feat("SCN-AUTH-0002"), out)
+
+    def test_only_empty_candidates_still_get_the_blank_skeleton(self):
+        (self.r.root / self.arch_feat("SCN-AUTH-0002")).unlink()
+        self.r.write(self.arch_feat("SCN-AUTH-0002", "emptydoc", "2026-12-02"), "")
+        out = self.scaffold()
+        self.assertIn("뼈대: " + self.feat("SCN-AUTH-0002"), out)
+        self.assertNotIn("가져옴: " + self.arch_feat("SCN-AUTH-0002", "emptydoc", "2026-12-02"), out)
+        self.assertNotIn("가져오지 않음", out)
+
 
 class ScreenlessManualTcDocTest(unittest.TestCase):
     """화면 없는 수동 Scenario(채점 스크립트, 명령줄 도구): TC 문서 조작은 시험자가 터미널에서 하는 일로 쓴다.

@@ -1166,11 +1166,12 @@ def feature_path(d: Path, sid: str) -> Path:
     return d / TC_DIR / f"{sid}.feature"
 
 
-def archived_feature(prof: Profile, d: Path, sid: str) -> Path | None:
-    """앞서 archive 된 change 가 남긴 같은 Scenario 의 TC 문서 중 가장 최근 것(archive 폴더 이름의 날짜 순). 없으면 None.
+def archived_feature(prof: Profile, d: Path, sid: str) -> tuple[Path, str] | None:
+    """앞서 archive 된 change 가 남긴 같은 Scenario 의 TC 문서 중 가장 최근 것(archive 폴더 이름의 날짜 순)과 그 글. 없으면 None.
 
     MODIFIED 로 옮겨 온 Scenario 는 이 change 의 Scenario 라 TC 문서가 없다고 세지만, 채운 문서는 앞 change 의 archive 폴더에만 있다.
     진행 중인 다른 change 의 tc/ 는 아직 정해지지 않은 문서라 보지 않는다. d 가 archive 된 change 면 그보다 앞선 archive 만 본다.
+    빈 파일(공백뿐인 것 포함)이나 못 읽는 파일은 문서로 치지 않고 그보다 앞선 후보로 내려간다.
     """
     arch = prof.changes / "archive"
     if not arch.is_dir():
@@ -1178,7 +1179,30 @@ def archived_feature(prof: Profile, d: Path, sid: str) -> Path | None:
     hits = sorted(p for p in arch.iterdir()
                   if p.is_dir() and ARCHIVED_RE.match(p.name) and feature_path(p, sid).is_file()
                   and (d.parent != arch or p.name < d.name))
-    return feature_path(hits[-1], sid) if hits else None
+    for p in reversed(hits):
+        f = feature_path(p, sid)
+        text = read_text(f)
+        if text and text.strip():
+            return f, text
+    return None
+
+
+def archived_doc_fit(text: str, scn: dict) -> str:
+    """가져올 archive TC 문서가 지금 Scenario 와 같은 뜻인가. 지문과 옛 「# 스펙 WHEN, THEN」 주석(가져오기 전, 옛 사본)으로만 본다.
+
+    current: 지문이 지금 스펙과 같다(문장이 안 바뀐 Scenario).
+    stale: 지문이 낡았고 옛 주석 문장 중 하나라도 지금 Scenario 의 WHEN, THEN 문장과 같다(일부만 바뀐 Scenario).
+    no-notes: 지문이 낡았는데 문서에 「# 스펙 WHEN/THEN」 주석 줄이 없어 같은 뜻인지 못 가린다(옛 판 문서).
+    other: 지문이 낡았고 옛 주석 문장이 지금 WHEN, THEN 문장과 하나도 안 겹친다(같은 ID 를 다른 뜻으로 다시 쓴 Scenario).
+    """
+    if parse_feature(text, scn["id"], scn)["stamp"] == scn_hash(scn):
+        return "current"
+    norm = lambda t: re.sub(r"\s+", " ", t).strip()
+    old = {norm(t) for k, t in spec_notes_of(text) if k in ("WHEN", "THEN")}
+    if not old:
+        return "no-notes"
+    now = {norm(t) for k, t in spec_parts(scn["body"]) if k in ("WHEN", "THEN")}
+    return "other" if now and not old & now else "stale"
 
 
 def link_features(prof: Profile, d: Path, rows: dict[str, dict]) -> list[str]:
@@ -1993,7 +2017,8 @@ def cmd_asm(prof: Profile, a) -> int:
 
 
 def tc_docs(prof: Profile, cid: str, d: Path, a) -> None:
-    """--scaffold: TC 문서가 필요한데 없는 Scenario 에 뼈대(앞서 archive 된 change 에 같은 문서가 있으면 그것을 가져온다),
+    """--scaffold: TC 문서가 필요한데 없는 Scenario 에 뼈대(앞서 archive 된 change 에 같은 문서가 있으면 그것을 가져온다.
+    단 같은 ID 를 다른 뜻으로 쓴 Scenario, 곧 지문이 낡았고 옛 「# 스펙」 문장이 지금 문장과 하나도 안 겹치면 가져오지 않고 빈 뼈대),
     이미 있는 TC 문서는 「# 스펙」 주석과 머리 주석의 델타 경로만 지금 스펙으로.
     --stamp: 단계를 다시 맞춘 TC 문서에 지금 스펙 지문(주석도 지금 스펙으로)."""
     scns = {s["id"]: s for s in change_scenarios(prof, d) if s["id"]}
@@ -2007,17 +2032,20 @@ def tc_docs(prof: Profile, cid: str, d: Path, a) -> None:
             p = feature_path(d, r["id"])
             if r.get("need_tc") and not p.exists() and r["id"] in scns:
                 s = scns[r["id"]]
-                src = archived_feature(prof, d, r["id"])
-                text = (read_text(src) or "") if src else ""
-                if text:
+                found = archived_feature(prof, d, r["id"])
+                fit = archived_doc_fit(found[1], s) if found else ""
+                if found and fit != "other":
+                    src, text = found
                     # 앞 change 가 채운 같은 Scenario 의 TC 문서를 가져온다. 머리 주석 경로와 「# 스펙」 주석만 지금 스펙으로, 지문과 단계는 가져온 그대로
                     # (안 바뀐 Scenario 는 지문이 지금 스펙과 같아 바로 쓰고, 바뀐 것은 낡음이라 단계를 다시 맞춘 뒤 stamp)
                     refreshed = refresh_spec_notes(text, s)
                     pathed = refresh_spec_path(refreshed, rel(prof, s["file"]))
                     new = fill_given(pathed, given) if given else pathed        # 채워진 Given 은 안 건드린다
-                    current = parse_feature(pathed, r["id"], s)["stamp"] == scn_hash(s)
                     say = [(print, f"  가져옴: {rel(prof, src)} → {rel(prof, p)} "
-                                   + ("(지문 지금)" if current else f"(지문 낡음: 단계를 다시 맞춘 뒤 tc --stamp {r['id']})"))]
+                                   + ("(지문 지금)" if fit == "current" else f"(지문 낡음: 단계를 다시 맞춘 뒤 tc --stamp {r['id']})")
+                                   # 「# 스펙」 주석이 없는 옛 문서는 같은 뜻인지 가릴 문장이 없어 가져오되 사람이 알아보게 한다
+                                   + (". 「# 스펙」 주석이 없는 옛 문서라 같은 뜻인지 가리지 못했다. 다른 뜻이면 이 문서를 지우고 직접 쓴다"
+                                      "(--scaffold 는 다시 가져온다)" if fit == "no-notes" else ""))]
                     if refreshed != text:
                         say.append((report_spec_note_change, prof, p, text, refreshed, "가져온 문서의 옛 문장을 지금 스펙으로, 단계와 지문은 그대로"))
                     if new != pathed:
@@ -2029,7 +2057,10 @@ def tc_docs(prof: Profile, cid: str, d: Path, a) -> None:
                     continue
                 new = feature_skeleton(cid, r["id"], s, rel(prof, s["file"]),
                                        screenless=r["kind"] == "수동" and r.get("screenless", False), given=given)
-                plan.append((p, new, [(print, f"  뼈대: {rel(prof, p)}")]))
+                say = [(print, f"  뼈대: {rel(prof, p)}")]
+                if fit == "other":       # 같은 ID 를 다른 뜻으로 다시 쓴 Scenario: 앞 change 문서를 가져오지 않고 빈 뼈대(지워도 다시 가져오지 않는다)
+                    say.insert(0, (print, f"  가져오지 않음: {rel(prof, found[0])}(문장이 하나도 안 겹쳐 다른 Scenario 로 봄)"))
+                plan.append((p, new, say))
                 filled += bool(given)
                 continue
             # 이미 있는 TC 문서: 「# 스펙」 주석(스펙 사본)과 머리 주석의 델타 경로만 지금 스펙으로. 단계, 지문은 그대로라 낡음 점검은 남는다
@@ -3201,7 +3232,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("tc"); p.add_argument("--change"); p.add_argument("--results", nargs="*")
     p.add_argument("--only-results", action="store_true", help="--results 만 읽는다 (기본: 프로필 results 에 더함)")
     p.add_argument("--write", action="store_true")
-    p.add_argument("--scaffold", action="store_true", help="TC 문서(tc/<ID>.feature)가 필요한데 없는 Scenario 에 뼈대(앞서 archive 된 change 에 같은 ID 의 TC 문서가 있으면 가장 최근 것을 가져와 머리 경로와 「# 스펙」 주석만 지금 스펙으로, 지문은 그대로). 이미 있는 TC 문서는 「# 스펙」 주석과 머리 주석 「# 스펙: <델타 경로>」만 지금 스펙으로(경로는 델타 파일을 다른 폴더로 옮긴 뒤 새로 받는다)")
+    p.add_argument("--scaffold", action="store_true", help="TC 문서(tc/<ID>.feature)가 필요한데 없는 Scenario 에 뼈대(앞서 archive 된 change 에 같은 ID 의 TC 문서가 있으면 가장 최근 것을 가져와 머리 경로와 「# 스펙」 주석만 지금 스펙으로, 지문은 그대로. 같은 ID 를 다른 뜻으로 쓴 Scenario 는 가져오지 않고 빈 뼈대). 이미 있는 TC 문서는 「# 스펙」 주석과 머리 주석 「# 스펙: <델타 경로>」만 지금 스펙으로(경로는 델타 파일을 다른 폴더로 옮긴 뒤 새로 받는다)")
     p.add_argument("--given", action="append", metavar="줄",
                    help="--scaffold 와 같이: 문서마다 같은 준비(계정, 시작 화면) 문장. 새 뼈대의 Given 과, 이미 있는 TC 문서 중 Given 이 괄호 빈칸 그대로인 것을 "
                         "이 문장으로 채운다(여러 번 주면 Given, And 줄). 사람이 채운 Given, 지문, When, Then, 주석은 안 건드린다. 채운 문서와 건너뛴 문서 수를 보인다")

@@ -48,7 +48,7 @@
 ## 2. build — 구현 + TC 구축
 
 1. `tasks.md` 순서대로 구현. 표면별로 프로필 `build`·`test` 명령 사용. 끝낸 task는 `- [x]`로.
-2. **TC 문서:** `tc --change <id> --scaffold` → 화면·수동 Scenario마다 `tc/<ID>.feature` 뼈대(When, Then 은 스펙 문장 초안, Given 은 빈칸. 문서마다 같은 준비면 `--given "<줄>"` 로 Given 빈칸을 한 번에 채운다. 앞 change 의 archive 폴더에 같은 ID 의 채운 문서가 있으면 새 뼈대 대신 그것을 가져온다. core.md 「TC 문서」 만들기). 스펙 문장을 준비·조작·확인 단계로 구체화한다([core.md](core.md) 「TC 문서」). 스펙에 없는 기대값이 필요하면 `# 근거: 정책 필요`로 두고 review 질문으로.
+2. **TC 문서:** `tc --change <id> --scaffold` → 화면·수동 Scenario마다 `tc/<ID>.feature` 뼈대(When, Then 은 스펙 문장 초안, Given 은 빈칸. 문서마다 같은 준비면 `--given "<줄>"` 로 Given 빈칸을 한 번에 채운다. 앞 change 의 archive 폴더에 같은 ID 의 채운 문서가 있으면 새 뼈대 대신 그것을 가져온다(같은 ID 를 다른 뜻으로 쓴 Scenario 는 가져오지 않는다). core.md 「TC 문서」 만들기). 스펙 문장을 준비·조작·확인 단계로 구체화한다([core.md](core.md) 「TC 문서」). 스펙에 없는 기대값이 필요하면 `# 근거: 정책 필요`로 두고 review 질문으로.
 3. **TC 구축:** `tc --change <id>`로 테스트 없는 Scenario와 그 WHEN/THEN을 본다. Scenario마다 테스트를 쓰고 이름이나 주석에 ID를 적는다. TC 문서가 있으면 그 단계를 따라 쓴다.
    - JUnit `@DisplayName("SCN-AUTH-0003 로그인 5회 실패 시 잠금")`, vitest `it('SCN-AUTH-0003 로그인 5회 실패 시 잠금', …)`, pytest `def test_scn_auth_0003…` + docstring에 ID
    - 시험이 스펙 집과 다른 저장소에 있으면 `tests` glob 이 그 저장소를 못 본다. 그 저장소에 멀티레포 프로필을 두거나 JUnit 결과만 `.specloop/results/` 로 가져온다([profile.md](profile.md) 「시험이 다른 저장소에 있을 때」).
@@ -69,7 +69,7 @@ start 를 끝낸 뒤(`loop.md` 단계가 이미 `1-start`) 새 근거가 생겨 
 2. **loop.md 「Scenario」 표에 새 행**(ID, 표면, 자동/수동, 화면)을 더한다. 행이 없으면 화면이나 수동 Scenario 라도 TC 문서가 필요한 것으로 세지 않아서 `--scaffold` 가 「뼈대를 만들 Scenario 없음」이라고만 하고 관문도 TC 문서를 요구하지 않는다.
 3. 새로 생긴 결정 필요는 「결정 필요」 표에 적고 `grade` 로 등급을 본다. `forbidden` 이면 1단계 8번처럼 멈추고 묻는다.
 4. `openspec validate <id> --strict` 와 `stage <id> 1-start --check` 로 start 끝 조건(Scenario ID, validate, 대기 중 forbidden 결정 0)을 다시 확인한다. `--check` 는 기록하지 않아 단계가 `1-start` 에서 움직이지 않는다.
-5. 새 Scenario 의 TC 문서: `tc --change <id> --scaffold`(표에서 화면=예이거나 수동인데 문서가 없는 것에만 뼈대. 앞 change 의 archive 폴더에 같은 ID 의 문서가 있으면 새 뼈대 대신 가장 최근 것을 가져온다. 이미 있는 TC 문서는 단계를 건드리지 않고 「# 스펙」 주석만 지금 스펙 문장으로 바꾸고, 스펙 델타 파일을 다른 폴더로 옮겼으면 머리 주석 `# 스펙: <경로>` 도 새 경로로 바꾼다). 이미 있던 Scenario 문장을 고쳤으면 그 TC 문서가 `낡음`으로 걸린다. 같은 `--scaffold` 가 바뀐 문장을 전, 지금으로 보여 주니 그것을 보고 단계를 다시 맞춘 뒤 `tc --change <id> --stamp <ID>`(ID 는 여러 개를 이어 줄 수 있다, 한 줄 예시는 core.md 「지문」)(주석이 이미 새 문장이면 `--scaffold` 가 바꿀 주석이 없다고 말한다. 그때는 바로 단계를 맞춘다). TC 문서를 지우고 다시 만들지 않는다(손으로 쓴 Given, When, Then 이 사라진다).
+5. 새 Scenario 의 TC 문서: `tc --change <id> --scaffold`(표에서 화면=예이거나 수동인데 문서가 없는 것에만 뼈대. 앞 change 의 archive 폴더에 같은 ID 의 문서가 있으면 새 뼈대 대신 가장 최근 것을 가져온다. 같은 ID 를 다른 뜻으로 쓴 Scenario 면 「가져오지 않음」을 보이고 빈 뼈대를 만들며, 가져온 줄 끝에 「다른 뜻이면 이 문서를 지우고 직접 쓴다」가 붙었으면 그 문서가 이 Scenario 의 것인지 먼저 본다. 이미 있는 TC 문서는 단계를 건드리지 않고 「# 스펙」 주석만 지금 스펙 문장으로 바꾸고, 스펙 델타 파일을 다른 폴더로 옮겼으면 머리 주석 `# 스펙: <경로>` 도 새 경로로 바꾼다). 이미 있던 Scenario 문장을 고쳤으면 그 TC 문서가 `낡음`으로 걸린다. 같은 `--scaffold` 가 바뀐 문장을 전, 지금으로 보여 주니 그것을 보고 단계를 다시 맞춘 뒤 `tc --change <id> --stamp <ID>`(ID 는 여러 개를 이어 줄 수 있다, 한 줄 예시는 core.md 「지문」)(주석이 이미 새 문장이면 `--scaffold` 가 바꿀 주석이 없다고 말한다. 그때는 바로 단계를 맞춘다). TC 문서를 지우고 다시 만들지 않는다(손으로 쓴 Given, When, Then 이 사라진다).
 6. 새 Scenario 의 테스트를 쓰고(build 3번) `tc --change <id> --write`. 이어서 build 7번처럼 `check --stage build --change <id>` 를 돌린다.
 
 **archive 까지 끝냈는데 아직 커밋하지 않았을 때**(4. align 6번 뒤에 스펙을 더 늘리라는 지시가 온 경우)는 archive 가 한 일을 먼저 되돌린 뒤 위 1~6번을 한다. `git status --short` 로 archive 가 바꾼 것을 직접 보고 하고, 지우는 명령을 한꺼번에 쓰지 않는다(같은 폴더에 다른 작업 파일이 있을 수 있다).

@@ -859,6 +859,44 @@ class HookStageTest(unittest.TestCase):
         self.assertNotIn("「반영 기록」", res.stdout)                       # 2행 = 2건이라 이 조건은 채움
         self.assertIn("의견으로 센 것 2건", res.stdout)                    # 통과해도 보여 준다
 
+    def _align_out(self, opinions: str) -> str:
+        """review.md 의견 절에 opinions 를 넣고 「반영 기록」 1행만 있는 바퀴의 `stage 4-align --check` 출력."""
+        d = "openspec/changes/add-login-lock"
+        self.r.write(f"{d}/review.md", self.r.read(f"{d}/review.md").replace("<!-- 사람이 자유롭게.", opinions + "<!-- 사람이 자유롭게."))
+        row = "| 2026-12-12 | 잠금 문구 | 문구 고침 |\n"
+        self.r.write(self.loop, self.r.read(self.loop).replace("|---|---|---|\n\n## 수동 확인", "|---|---|---|\n" + row + "\n## 수동 확인"))
+        return self.r.run("stage", "add-login-lock", "4-align", "--check").stdout
+
+    def test_align_counts_middle_dot_bullets_one_each(self):
+        """리뷰 6회차 4-1: `·` 불릿 3줄은 3건이다. 옛 판은 불릿 없는 글로 보아 1건이라 반영 기록 1행으로 이 조건이 통과했다."""
+        out = self._align_out("· 잠금 문구가 딱딱함\n· 관리자 해제도 필요\n· 영문 문구 확인\n")
+        self.assertIn("「반영 기록」 1행 < 받은 답·의견 3건", out)
+        self.assertIn("의견으로 센 것 3건", out)
+        self.assertNotIn("불릿 없이 이어진", out)
+
+    def test_align_warns_when_lines_without_bullet_were_counted_as_one(self):
+        """리뷰 6회차 4-1(나): 불릿 없이 빈 줄 없이 이어진 줄 여럿은 한 건으로 세고 그 줄 수와 나누는 법을 주의로 알린다(멈추지는 않는다)."""
+        out = self._align_out("잠금 문구가 딱딱함\n관리자 해제도 필요\n")
+        self.assertIn("의견으로 센 것 1건", out)
+        self.assertIn("주의: 불릿 없이 이어진 줄 2개를 한 건으로 셌다(의견마다 불릿이나 빈 줄로 나눈다)", out)
+        self.assertNotIn("「반영 기록」", out)
+
+    def test_align_lists_counted_opinions_one_per_line(self):
+        """리뷰 6회차 4-4: 센 의견을 한 줄에 다 잇지 않고 번호를 붙여 한 건씩 보여 준다(반영 기록과 하나씩 맞춰 보게)."""
+        out = self._align_out("- 잠금 문구가 딱딱함\n- 관리자 해제도 필요\n")
+        self.assertIn("의견으로 센 것 2건", out)
+        self.assertIn("\n  1. 「잠금 문구가 딱딱함」\n", out)
+        self.assertIn("\n  2. 「관리자 해제도 필요」\n", out)
+        self.assertNotIn("… 외", out)
+
+    def test_align_cuts_opinion_list_after_ten(self):
+        """리뷰 6회차 4-4: 10건을 넘으면 앞 10건만 보이고 나머지는 「… 외 n건 (전부는 review.md 「의견」)」."""
+        out = self._align_out("".join(f"- 의견 {i} 번\n" for i in range(1, 13)))
+        self.assertIn("의견으로 센 것 12건", out)
+        self.assertIn("\n  10. 「의견 10 번」\n", out)
+        self.assertNotIn("11. 「", out)
+        self.assertIn("\n  … 외 2건 (전부는 review.md 「의견」)", out)
+
 
 PLAN_DOC = textwrap.dedent("""\
     # FRD-AUTH-0001 로그인 잠금
@@ -2413,6 +2451,45 @@ class ReviewOpinionCountTest(unittest.TestCase):
     def test_empty_section(self):
         self.assertEqual(self.opinions("<!-- 사람이 자유롭게. 예: \"x\" -->\n> 인용\n"), [])
         self.assertEqual(specloop.review_items("# x\n\n## 질문\n")[1], [])
+
+    def test_bullet_characters_beyond_dash_star_plus_number(self):
+        """리뷰 6회차 4-1: `·`, `•`, `ㆍ`, `※`, `(1)`, `①` 로 줄마다 쓴 의견도 한 건씩이다. 불릿으로 못 알아보면 빈 줄 없이 이어진 줄이 한 문단 = 1건으로 합쳐져
+        반영 기록이 모자라도 끝 조건이 통과한다."""
+        cases = [
+            ("· 잠금 문구가 딱딱함\n· 관리자 해제도 필요\n· 영문 문구 확인\n", ["잠금 문구가 딱딱함", "관리자 해제도 필요", "영문 문구 확인"]),
+            ("• A\n• B\n", ["A", "B"]), ("ㆍA\nㆍB\n", ["A", "B"]), ("※ A\n※ B\n", ["A", "B"]),
+            ("(1) A\n(2) B\n(3) C\n", ["A", "B", "C"]), ("① A\n② B\n", ["A", "B"]),
+            ("- 머리:\n  · A\n  · B\n", ["A", "B"]),
+        ]
+        for body, want in cases:
+            with self.subTest(body=body):
+                self.assertEqual(self.opinions(body), want)
+        self.assertEqual(self.opinions("**굵은 글씨로 시작한 의견** 이다\n"), ["**굵은 글씨로 시작한 의견** 이다"])     # 별표 둘은 불릿이 아니다
+        self.assertEqual(self.opinions("(3건 반영) 문구 확인\n"), ["(3건 반영) 문구 확인"])                              # 괄호 속 숫자만 번호다
+
+    def test_mixed_indent_sub_bullets_are_siblings(self):
+        """리뷰 6회차 4-2: 탭 하나와 공백 둘이 섞이거나 한 칸 어긋나거나 4칸과 2칸이 섞인 하위 불릿은 형제다. 더 깊은 불릿은 2칸 이상 더 들여쓴 것만이다."""
+        cases = [
+            ("- 머리:\n\t- A\n  - B\n  - C\n", ["A", "B", "C"]),
+            ("- 머리:\n  - a\n   - b\n  - c\n", ["a", "b", "c"]),
+            ("- 머리:\n    - a\n  - b\n    - c\n", ["a", "b", "c"]),
+            ("1. 머리:\n   - a\n   - b\n2. 단독\n", ["a", "b", "단독"]),
+        ]
+        for body, want in cases:
+            with self.subTest(body=body):
+                self.assertEqual(self.opinions(body), want)
+
+    def test_bullet_two_columns_deeper_still_attaches_to_the_one_before(self):
+        """진짜 중첩(2칸 이상 더 들여쓴 불릿)은 앞 건에 붙는다(세부 설명으로 본다). 탭 한 칸 아래 탭 둘도 같다."""
+        self.assertEqual(len(self.opinions("- 지적 묶음:\n  - A\n    - A 안의 세부 1\n    - A 안의 세부 2\n  - B\n")), 2)
+        self.assertEqual(len(self.opinions("- 머리:\n\t- A\n\t\t- A 세부\n\t- B\n")), 2)
+
+    def test_runs_of_lines_without_bullet_are_reported(self):
+        """리뷰 6회차 4-1: 불릿 없이 빈 줄 없이 이어진 줄 여럿은 한 건으로 세므로 그 줄 수를 알려 준다. 빈 줄로 나눈 문단, 이어 쓴 불릿은 아니다."""
+        runs: list[int] = []
+        items = specloop.review_items("# x\n\n## 의견\n\n잠금 문구가 딱딱함\n관리자 해제도 필요\n\n영문 확인\n\n- 이어 쓴\n  불릿\n\n## 다음\n", runs)[1]
+        self.assertEqual(len(items), 3)
+        self.assertEqual(runs, [2])
 
 
 if __name__ == "__main__":

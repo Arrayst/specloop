@@ -1590,15 +1590,24 @@ def cmd_hotfix(prof: Profile, a) -> int:
     return 0
 
 
-def review_opinions(body: str) -> list[str]:
+# 의견 불릿: `-`, `*`, `+`, `1.`, `1)` 은 뒤에 공백이 있을 때만(`**굵게**`, `-1` 같은 글과 가르려고), 한국어 입력에 흔한 `•`, `·`, `ㆍ`, `‣`, `▪`, `◦`, `○`,
+# `※`, `(1)`, `①` 은 공백 없이 붙여도 불릿이다
+OPINION_BULLET_RE = re.compile(r"(?:[-*+]|\d+[.)])\s+(.*)|(?:[•·ㆍ‣▪◦○※]|\(\d+\)|[①-⑳])\s*(.+)")
+OPINION_DEEPER = 2      # 첫 하위 불릿보다 이만큼(칸) 이상 더 들여쓴 불릿만 「더 깊은 불릿」(앞 건에 붙는다). 한 칸 어긋난 것은 형제
+OPINION_SHOWN = 10      # stage 4-align 이 센 의견을 한 줄씩 보이는 건수. 넘으면 「… 외 n건」
+
+
+def review_opinions(body: str, runs: list[int] | None = None) -> list[str]:
     """「의견」 절 본문 → 의견 목록 (한 건을 한 줄로 이은 글). 세는 법은 templates/review.md 「의견」 안내와 같다.
 
-    한 건 = 들여쓰지 않은 불릿(`- `, `* `, `1. `) 하나. 그 아래 들여쓴 하위 불릿이 있으면 머리는 묶음 제목이라 세지 않고
-    하위 불릿을 하나씩 센다(더 깊은 불릿과 불릿 아닌 이어 쓴 줄은 앞 건에 붙는다). 불릿 없는 글은 빈 줄로 나뉜 문단 하나가 한 건.
-    주석과 `>` 인용 줄은 세지 않는다.
+    한 건 = 들여쓰지 않은 불릿(OPINION_BULLET_RE: `- `, `* `, `1. `, `·`, `•`, `※`, `(1)`, `①` 등) 하나. 그 아래 들여쓴 하위 불릿이 있으면 머리는
+    묶음 제목이라 세지 않고 하위 불릿을 하나씩 센다. 하위 불릿의 수준은 첫 하위 불릿이 정하고(탭은 4칸), 그보다 2칸 이상 더 들여쓴 불릿과 불릿 아닌
+    이어 쓴 줄은 앞 건에 붙는다(한 칸 어긋나거나 4칸과 2칸이 섞인 것은 형제). 불릿 없는 글은 빈 줄로 나뉜 문단 하나가 한 건. 주석과 `>` 인용 줄은 세지 않는다.
+    runs 를 주면 불릿 없이 빈 줄 없이 이어진 줄이 둘 이상이라 한 건으로 센 문단의 줄 수를 거기에 더한다(의견마다 불릿이나 빈 줄로 나누지 않았을 수 있다).
     """
-    items: list[dict] = []     # {"head": [글], "subs": [[글]], "ind": 하위 불릿 들여쓰기}
+    items: list[dict] = []     # {"head": [글], "subs": [[글]], "ind": 첫 하위 불릿 들여쓰기, "para": 불릿 없는 문단}
     blank = True
+    new = lambda head, para=False: {"head": head, "subs": [], "ind": None, "para": para}
     for raw in re.sub(r"<!--.*?-->", "", body, flags=re.S).split("\n"):
         s = raw.strip()
         if not s:
@@ -1606,38 +1615,41 @@ def review_opinions(body: str) -> list[str]:
             continue
         if s.startswith(">"):
             continue
-        ind = len(raw) - len(raw.lstrip())
-        m = re.match(r"(?:[-*+]|\d+[.)])\s+(.*)", s)
+        ind = len(raw.expandtabs(4)) - len(raw.expandtabs(4).lstrip())
+        m = OPINION_BULLET_RE.match(s)
         cur = items[-1] if items else None
         if m and ind == 0:
-            items.append({"head": [m[1]], "subs": [], "ind": None})
+            items.append(new([m[m.lastindex]]))
         elif m:
             if cur is None:                       # 머리 없이 들여쓴 불릿으로 시작
-                cur = {"head": [], "subs": [], "ind": None}
+                cur = new([])
                 items.append(cur)
-            if cur["ind"] is None or ind <= cur["ind"]:
-                cur["subs"].append([m[1]])
-                cur["ind"] = ind if cur["ind"] is None else min(cur["ind"], ind)
+            if cur["ind"] is None:
+                cur["ind"] = ind
+            if ind < cur["ind"] + OPINION_DEEPER:
+                cur["subs"].append([m[m.lastindex]])
             else:
                 cur["subs"][-1].append(s)
         elif cur is None or (blank and ind == 0):
-            items.append({"head": [s], "subs": [], "ind": None})
+            items.append(new([s], para=True))
         else:
             (cur["subs"][-1] if cur["subs"] else cur["head"]).append(s)
         blank = False
     out = []
     for it in items:
+        if runs is not None and it["para"] and not it["subs"] and len(it["head"]) >= 2:
+            runs.append(len(it["head"]))
         out += [" ".join(x) for x in it["subs"]] if it["subs"] else [" ".join(it["head"])]
     return out
 
 
-def review_items(review: str) -> tuple[list[tuple[str, str]], list[str]]:
-    """review.md → ([(질문, 답)], [의견 한 건씩])."""
+def review_items(review: str, runs: list[int] | None = None) -> tuple[list[tuple[str, str]], list[str]]:
+    """review.md → ([(질문, 답)], [의견 한 건씩]). runs 는 review_opinions 와 같다."""
     qs = []
     for m in re.finditer(r"^###\s+(Q\d+[^\n]*)\n(.*?)(?=^###\s|^##\s|\Z)", review.replace("\r\n", "\n"), re.M | re.S):
         ans = re.search(r"^\s*-\s*\*\*답:\*\*[ \t]*([^\n]*)", m[2], re.M)
         qs.append((m[1].strip(), ans[1].strip() if ans else ""))
-    return qs, review_opinions(section(review, "의견"))
+    return qs, review_opinions(section(review, "의견"), runs)
 
 
 def stage_gaps(prof: Profile, cid: str, code: str, results: list[str] | None,
@@ -1689,15 +1701,21 @@ def stage_gaps(prof: Profile, cid: str, code: str, results: list[str] | None,
         if "(무엇을 정하나)" in rv:
             gaps.append("review.md 질문이 템플릿 그대로다 (질문이 없으면 Q 절을 지운다)")
     elif code == "4-align":
-        qs, opinions = review_items(read_text(d / REVIEW) or "")
+        runs: list[int] = []
+        qs, opinions = review_items(read_text(d / REVIEW) or "", runs)
         gaps += [f"review.md {q}: 답이 없다" for q, ans in qs if not ans]
         need = sum(1 for _, ans in qs if ans) + len(opinions)
         have = len(parse_table(loop, "반영 기록"))
         if have < need:
             gaps.append(f"「반영 기록」 {have}행 < 받은 답·의견 {need}건 — 하나씩 어디에 반영했는지 적는다")
-        if opinions and notes is not None:      # 멈출 때도 통과할 때도: 무엇을 한 건으로 셌나 반영 기록과 맞춰 보게
-            notes.append(f"의견으로 센 것 {len(opinions)}건 (묶음 머리 불릿은 세지 않음, 반영 기록과 하나씩 맞춰 본다): "
-                         + ", ".join(f"「{o[:40]}{'…' if len(o) > 40 else ''}」" for o in opinions))
+        if opinions and notes is not None:      # 멈출 때도 통과할 때도: 무엇을 한 건으로 셌나 반영 기록과 하나씩 맞춰 보게 의견마다 한 줄(번호)로 보인다
+            shown = [f"  {i}. 「{o[:40]}{'…' if len(o) > 40 else ''}」" for i, o in enumerate(opinions[:OPINION_SHOWN], 1)]
+            if len(opinions) > OPINION_SHOWN:
+                shown.append(f"  … 외 {len(opinions) - OPINION_SHOWN}건 (전부는 review.md 「의견」)")
+            notes.append(f"의견으로 센 것 {len(opinions)}건 (묶음 머리 불릿은 세지 않음, 반영 기록과 하나씩 맞춰 본다):\n" + "\n".join(shown))
+            if runs:      # 의견마다 불릿이나 빈 줄로 나누지 않아 여러 줄이 한 건으로 합쳐졌을 수 있다
+                notes.append("불릿 없이 이어진 줄 " + ", ".join(f"{n}개" for n in runs) + ("를 각각 " if len(runs) > 1 else "를 ")
+                             + "한 건으로 셌다(의견마다 불릿이나 빈 줄로 나눈다)")
         for r in parse_table(read_text(d / REVIEW) or "", "스펙·기획 반영 제안"):
             if not r.get("승인"):
                 gaps.append(f"승인 칸이 빈 반영 제안: {r.get('대상', '')} — {r.get('무엇을 바꾸나', '')}")

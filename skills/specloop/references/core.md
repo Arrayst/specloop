@@ -73,7 +73,7 @@ loop.md 가정 표에 같은 ID로 한 행: `ID | 무엇을 가정 | 되돌리�
 
 ## 5. TC — 자동 구축과 관리
 
-- **구축:** build 단계에서 change 델타의 Scenario(ADDED·MODIFIED)마다 테스트를 하나 이상 쓴다. 테스트 이름이나 주석에 Scenario ID를 적는다. 주석은 줄 위치와 상관없이 이어지므로(파일 머리 주석도) 다른 시험이 맡는 Scenario를 가리킬 때는 ID를 적지 않고 그 시험 이름만 쓴다. 적으면 이 파일도 그 Scenario의 시험으로 이어진다(`tc --audit`가 단정 줄이 안 보이는 연결로 알린다). WHEN/THEN이 테스트의 재료다(`tc`가 테스트 없는 Scenario의 WHEN/THEN을 보여 준다).
+- **구축:** build 단계에서 change 델타의 Scenario(ADDED·MODIFIED)마다 테스트를 하나 이상 쓴다. 테스트 이름이나 주석에 Scenario ID를 적는다. 기준본 Requirement를 `## MODIFIED`로 옮겼다면 안 바꾼 Scenario도 이 change의 Scenario라서 기존 시험에 ID가 없으면 달아야 한다(연결이 없을 때 기준본과 같은 Scenario면 `tc`, `check`가 알려 준다, stages.md 1단계 4번). 주석은 줄 위치와 상관없이 이어지므로(파일 머리 주석도) 다른 시험이 맡는 Scenario를 가리킬 때는 ID를 적지 않고 그 시험 이름만 쓴다. 적으면 이 파일도 그 Scenario의 시험으로 이어진다(`tc --audit`가 단정 줄이 안 보이는 연결로 알린다). WHEN/THEN이 테스트의 재료다(`tc`가 테스트 없는 Scenario의 WHEN/THEN을 보여 준다).
 - **관리:** `tc --write`가 `tc.md`를 다시 만든다. 손으로 고치지 않는다. Scenario가 바뀌면(align) 테스트도 같이 고치고 `tc.md`를 다시 만든다.
 - **E2E·외부 실행기:** 테스트 파일에 ID가 없어도 JUnit 결과의 testcase 이름에 Scenario ID가 있으면 그 Scenario의 TC로 본다. 실행기는 결과를 `.specloop/results/`에 두고, `<property name="evidence">`의 증거 경로가 `tc.md` 「증거」 칸에 들어간다.
 - **수동 TC:** 기계가 못 보는 것만(실서버, 휴대폰 문자, 소리, 현장 장비). loop.md 「Scenario」 표에 `수동`으로 표시하고 「수동 확인」 표 결과에 `P`·`○`(통과) · `F`·`×`(실패, 관문 실패) · `B`(막힘, 대기) · `N/A`·`범위 밖`(제외)를 남긴다. 캡처 경로는 `증거` 칸에. 자동 Scenario인데 테스트 없이 사람이 본 결과는 따로 세지만 테스트를 대신하지 않는다(그러려면 `수동`으로 정한다). QA 시트를 쓰면 qa-xlsx 팩이 이 표를 채운다.

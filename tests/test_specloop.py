@@ -260,6 +260,98 @@ class TcTest(unittest.TestCase):
         self.assertIn("(결과) .specloop/results/e2e.xml", tc)
 
 
+BASE_AUTH = textwrap.dedent("""\
+    # auth Specification
+
+    ## Purpose
+    Protect user accounts from password guessing by locking them after repeated failures.
+
+    ## Requirements
+    ### Requirement: Account lock
+    The system SHALL lock the account after 5 failed logins.
+    근거: FRD-AUTH-0001
+
+    #### Scenario: SCN-AUTH-0001 lock after five failures
+    - **WHEN** a user fails login 5 times
+    - **THEN** the account is locked
+
+    #### Scenario: SCN-AUTH-0002 unlock after timeout
+    - **WHEN** 30 minutes pass
+    - **THEN** the account is unlocked
+
+    #### Scenario: SCN-AUTH-0003 lock message
+    - **WHEN** a locked user logs in
+    - **THEN** a lock message is shown
+    """)
+
+# 기준본 Requirement 를 그대로 옮기되 0001 의 THEN 만 바꾼 MODIFIED 델타 (0002, 0003 은 안 바꿈)
+MODIFIED_DELTA = ("## MODIFIED Requirements\n" + BASE_AUTH.split("## Requirements\n")[1]).replace(
+    "- **THEN** the account is locked\n", "- **THEN** the account is locked for 30 minutes\n")
+
+SAME_AS_BASE = "기준본과 같은 Scenario(MODIFIED 로 옮겨 옴)"
+
+
+class ModifiedUnchangedScenarioTest(unittest.TestCase):
+    """기준본 Requirement 를 MODIFIED 로 옮기면 안 바꾼 Scenario 도 이 change 의 Scenario 로 센다.
+    시험 연결이 없을 때 그 Scenario 가 기준본과 같으면 무엇을 하면 되는지 알려 준다(판정은 그대로)."""
+
+    def setUp(self):
+        self.r = Repo()
+        self.r.write("openspec/specs/auth/spec.md", BASE_AUTH)
+        self.r.commit()
+        self.r.change()
+        self.r.write("openspec/changes/add-login-lock/specs/auth/spec.md", MODIFIED_DELTA)
+
+    def tearDown(self):
+        self.r.close()
+
+    def test_unchanged_scenario_without_test_gets_hint_in_tc_and_check(self):
+        self.r.write("server/src/test/LockTest.java", 'a("SCN-AUTH-0001")\n')    # 바꾼 것만 시험이 있다
+        self.r.junit(("SCN-AUTH-0001", "pass"))
+        out = self.r.run("tc", "--change", "add-login-lock", "--write")
+        self.assertEqual(out.returncode, 0)
+        self.assertIn("테스트 없음 2", out.stdout)                                  # 판정과 숫자는 그대로
+        self.assertIn("테스트 없음\tSCN-AUTH-0002", out.stdout)
+        self.assertEqual(out.stdout.count(SAME_AS_BASE), 2, out.stdout)           # 0002, 0003 에 한 번씩
+        self.assertIn("기존 시험", out.stdout)
+        self.assertNotIn(SAME_AS_BASE, self.r.read("openspec/changes/add-login-lock/tc.md"))   # 표 형식은 그대로
+        res = self.r.run("check", "--change", "add-login-lock", "--stage", "build", "--no-openspec")
+        self.assertEqual(res.returncode, 1)                                       # 종료 코드는 그대로
+        self.assertIn("G3 SCN-AUTH-0002 를 적은 테스트가 없다", res.stdout)
+        self.assertIn("G3 SCN-AUTH-0003 를 적은 테스트가 없다", res.stdout)
+        self.assertEqual(res.stdout.count(SAME_AS_BASE), 2, res.stdout)
+
+    def test_changed_scenario_without_test_gets_no_hint(self):
+        self.r.write("server/src/test/LockTest.java", 'a("SCN-AUTH-0002") b("SCN-AUTH-0003")\n')   # 바꾼 0001 만 시험이 없다
+        self.r.junit(("SCN-AUTH-0002", "pass"), ("SCN-AUTH-0003", "pass"))
+        out = self.r.run("tc", "--change", "add-login-lock")
+        self.assertIn("테스트 없음\tSCN-AUTH-0001", out.stdout)
+        self.assertNotIn(SAME_AS_BASE, out.stdout)
+        res = self.r.run("check", "--change", "add-login-lock", "--stage", "build", "--no-openspec")
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("G3 SCN-AUTH-0001 를 적은 테스트가 없다", res.stdout)
+        self.assertNotIn(SAME_AS_BASE, res.stdout)
+
+    def test_unchanged_scenario_with_id_in_test_needs_no_hint_and_passes(self):
+        self.r.write("server/src/test/LockTest.java", 'a("SCN-AUTH-0001") b("SCN-AUTH-0002") c("SCN-AUTH-0003")\n')
+        self.r.junit(("SCN-AUTH-0001", "pass"), ("SCN-AUTH-0002", "pass"), ("SCN-AUTH-0003", "pass"))
+        res = self.r.run("check", "--change", "add-login-lock", "--stage", "build", "--no-openspec")
+        self.assertNotIn(SAME_AS_BASE, res.stdout)
+        self.assertNotIn("를 적은 테스트가 없다", res.stdout)
+
+    def test_archived_change_gets_no_hint(self):
+        # archive 뒤에는 기준본이 델타를 이미 합친 것이라 늘 같다: 바꾼 Scenario 에 거짓 안내가 붙으면 안 된다
+        self.r.write("openspec/specs/auth/spec.md", MODIFIED_DELTA.replace(
+            "## MODIFIED Requirements\n", "## Requirements\n"))
+        src = self.r.root / "openspec/changes/add-login-lock"
+        dst = self.r.root / "openspec/changes/archive/2026-12-01-add-login-lock"
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(src), str(dst))
+        out = self.r.run("tc", "--change", "add-login-lock")
+        self.assertIn("테스트 없음\tSCN-AUTH-0001", out.stdout)
+        self.assertNotIn(SAME_AS_BASE, out.stdout)
+
+
 HOOKS = textwrap.dedent("""\
     [stages.build]
     use = "my:apply"

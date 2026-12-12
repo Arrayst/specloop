@@ -765,7 +765,29 @@ def change_scenarios(prof: Profile, d: Path) -> list[dict]:
             if r["op"] == "REMOVED":
                 continue
             for s in r["scenarios"]:
-                out.append({**s, "req": r["name"], "file": f})
+                out.append({**s, "req": r["name"], "file": f, "op": r["op"]})
+    return out
+
+
+SAME_AS_BASE_HINT = ("기준본과 같은 Scenario(MODIFIED 로 옮겨 옴): 기존 시험의 이름이나 주석에 ID 를 달면 된다"
+                     "(시험 동작은 그대로, 연결 검사는 안 건너뛴다)")
+
+
+def unchanged_modified_ids(prof: Profile, d: Path) -> set[str]:
+    """`## MODIFIED` 블록에 옮겨 온 Scenario 중 기준본(`openspec/specs/`)의 같은 Requirement 에 글자 그대로 같은 것의 ID.
+
+    OpenSpec 은 MODIFIED 에 Requirement 전체를 옮겨 적게 해서 안 바꾼 Scenario 도 이 change 의 것으로 세어진다.
+    진행 중 change 에서만 뜻이 있다: archive 뒤에는 기준본이 델타를 이미 합친 것이라 바꾼 Scenario 도 늘 같다.
+    """
+    out: set[str] = set()
+    for f in sorted(d.glob("specs/**/spec.md")):
+        base_file = prof.openspec / f.relative_to(d)
+        if not base_file.is_file():
+            continue
+        base = {r["name"]: {scn_text(s) for s in r["scenarios"]} for r in parse_spec(prof, base_file)}
+        for r in parse_spec(prof, f):
+            if r["op"] == "MODIFIED":
+                out |= {s["id"] for s in r["scenarios"] if s["id"] and scn_text(s) in base.get(r["name"], set())}
     return out
 
 
@@ -934,18 +956,20 @@ def tc_matrix(prof: Profile, cid: str, result_globs: list[str] | None) -> tuple[
     """
     problems: list[str] = []
     no_id: list[str] = []
-    d, _ = change_dir(prof, cid)
+    d, archived = change_dir(prof, cid)
     loop = read_text(d / LOOP) if d and (d / LOOP).exists() else None
     names = prof.surface_names()
     rows: dict[str, dict] = {}
     if d:
+        same_as_base = unchanged_modified_ids(prof, d) if not archived else set()
         for s in change_scenarios(prof, d):
             if not s["id"]:
                 no_id.append(f"{rel(prof, s['file'])}:{s['line']} {s['title']}")
                 continue
             if prof.layout == "multi" and not prof.is_spec_home:
                 continue   # 멀티레포 코드 저장소는 loop.md 표에서 이 표면 것만
-            rows[s["id"]] = {"id": s["id"], "title": s["title"], "body": s["body"], "surface": "", "kind": "자동"}
+            rows[s["id"]] = {"id": s["id"], "title": s["title"], "body": s["body"], "surface": "", "kind": "자동",
+                             "same_as_base": s["id"] in same_as_base}
     if loop:
         for r in parse_table(loop, "Scenario"):
             m = prof.re_scn.search(r.get("ID", ""))
@@ -2032,6 +2056,8 @@ def cmd_tc(prof: Profile, a) -> int:
                 if r["result"].startswith("테스트 없음"):
                     for b in r["body"]:
                         print(f"      {b}")
+                    if r.get("same_as_base"):
+                        print(f"      → {SAME_AS_BASE_HINT}")
         doc_errs, doc_waits = tc_doc_gaps(rows)
         for e in doc_errs + doc_waits:
             print(f"  TC 문서: {e}")
@@ -2629,7 +2655,8 @@ def cmd_check(prof: Profile, a) -> int:
         for r in crows:
             res = r["result"]
             if res.startswith("테스트 없음"):
-                errors.append(f"{tag} {r['id']} 를 적은 테스트가 없다" + res[len("테스트 없음"):])
+                errors.append(f"{tag} {r['id']} 를 적은 테스트가 없다" + res[len("테스트 없음"):]
+                              + (f". {SAME_AS_BASE_HINT}" if r.get("same_as_base") else ""))
                 no_test.append((r["id"], r.get("surface", "")))
             elif res == "실패":
                 errors.append(f"{tag} {r['id']} 실패")

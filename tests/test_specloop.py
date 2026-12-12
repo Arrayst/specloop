@@ -840,6 +840,25 @@ class HookStageTest(unittest.TestCase):
         self.assertIn("「반영 기록」 0행 < 받은 답·의견 2건", res.stdout)
         self.assertIn("아직 archive 안 됨", res.stdout)
 
+    def test_align_counts_sub_bullets_not_group_head(self):
+        # 묶음 머리 불릿 아래 하위 불릿 2개 = 의견 2건. 반영 기록이 모자라면 여전히 멈추고, 센 의견을 보여 준다
+        d = "openspec/changes/add-login-lock"
+        rv = self.r.read(f"{d}/review.md").replace(
+            "<!-- 사람이 자유롭게.", "- 지적 2건:\n  - 잠금 문구가 딱딱함\n  - 관리자 해제도 필요\n<!-- 사람이 자유롭게.")
+        self.r.write(f"{d}/review.md", rv)
+        row = "| 2026-12-12 | 잠금 문구 | 문구 고침 |\n"
+        loop = self.r.read(self.loop).replace("|---|---|---|\n\n## 수동 확인", "|---|---|---|\n" + row + "\n## 수동 확인")
+        self.r.write(self.loop, loop)
+        res = self.r.run("stage", "add-login-lock", "4-align", "--check")
+        self.assertIn("「반영 기록」 1행 < 받은 답·의견 2건", res.stdout)
+        self.assertIn("의견으로 센 것 2건", res.stdout)
+        self.assertIn("「관리자 해제도 필요」", res.stdout)
+        self.assertNotIn("「지적 2건:」", res.stdout)
+        self.r.write(self.loop, loop.replace(row, row + "| 2026-12-12 | 관리자 해제 | 해제 API |\n"))
+        res = self.r.run("stage", "add-login-lock", "4-align", "--check")
+        self.assertNotIn("「반영 기록」", res.stdout)                       # 2행 = 2건이라 이 조건은 채움
+        self.assertIn("의견으로 센 것 2건", res.stdout)                    # 통과해도 보여 준다
+
 
 PLAN_DOC = textwrap.dedent("""\
     # FRD-AUTH-0001 로그인 잠금
@@ -2109,6 +2128,30 @@ class FieldOrSubTests(unittest.TestCase):
         # 템플릿 그대로(콜론 뒤 비고, 다음 줄은 들여쓰기 없는 불릿)는 여전히 빈 값
         self.assertEqual(specloop.field_or_sub("- 무엇을 만들었나: \n- TC: 통과 0\n", "무엇을 만들었나"), "")
         self.assertEqual(specloop.field_or_sub("- 무엇을 만들었나:\n\n## 질문\n  - x\n", "무엇을 만들었나"), "")
+
+
+class ReviewOpinionCountTest(unittest.TestCase):
+    """align 끝 조건: 「의견」 한 건 = 맨 앞 불릿 하나(하위 불릿이 있으면 하위 각각), 불릿 없는 글은 빈 줄로 나뉜 문단 하나."""
+
+    def opinions(self, body: str) -> list[str]:
+        return specloop.review_items("# x\n\n## 의견\n\n" + body + "\n## 스펙·기획 반영 제안\n")[1]
+
+    def test_group_head_not_counted(self):
+        self.assertEqual(self.opinions("- 지적 2건:\n  - A 고침\n  - B 고침\n"), ["A 고침", "B 고침"])
+
+    def test_top_bullets_each_count(self):
+        self.assertEqual(len(self.opinions("- A\n- B\n* C\n1. D\n2) E\n")), 5)
+
+    def test_wrapped_bullet_is_one(self):
+        self.assertEqual(self.opinions("- 잠금 문구가\n  딱딱함\n- 관리자 해제\n"), ["잠금 문구가 딱딱함", "관리자 해제"])
+
+    def test_paragraphs(self):
+        self.assertEqual(self.opinions("잠금 문구가\n딱딱함\n\n관리자 해제도 필요\n"),
+                         ["잠금 문구가 딱딱함", "관리자 해제도 필요"])
+
+    def test_empty_section(self):
+        self.assertEqual(self.opinions("<!-- 사람이 자유롭게. 예: \"x\" -->\n> 인용\n"), [])
+        self.assertEqual(specloop.review_items("# x\n\n## 질문\n")[1], [])
 
 
 if __name__ == "__main__":

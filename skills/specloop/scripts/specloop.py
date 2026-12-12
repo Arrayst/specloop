@@ -1590,15 +1590,54 @@ def cmd_hotfix(prof: Profile, a) -> int:
     return 0
 
 
+def review_opinions(body: str) -> list[str]:
+    """「의견」 절 본문 → 의견 목록 (한 건을 한 줄로 이은 글). 세는 법은 templates/review.md 「의견」 안내와 같다.
+
+    한 건 = 들여쓰지 않은 불릿(`- `, `* `, `1. `) 하나. 그 아래 들여쓴 하위 불릿이 있으면 머리는 묶음 제목이라 세지 않고
+    하위 불릿을 하나씩 센다(더 깊은 불릿과 불릿 아닌 이어 쓴 줄은 앞 건에 붙는다). 불릿 없는 글은 빈 줄로 나뉜 문단 하나가 한 건.
+    주석과 `>` 인용 줄은 세지 않는다.
+    """
+    items: list[dict] = []     # {"head": [글], "subs": [[글]], "ind": 하위 불릿 들여쓰기}
+    blank = True
+    for raw in re.sub(r"<!--.*?-->", "", body, flags=re.S).split("\n"):
+        s = raw.strip()
+        if not s:
+            blank = True
+            continue
+        if s.startswith(">"):
+            continue
+        ind = len(raw) - len(raw.lstrip())
+        m = re.match(r"(?:[-*+]|\d+[.)])\s+(.*)", s)
+        cur = items[-1] if items else None
+        if m and ind == 0:
+            items.append({"head": [m[1]], "subs": [], "ind": None})
+        elif m:
+            if cur is None:                       # 머리 없이 들여쓴 불릿으로 시작
+                cur = {"head": [], "subs": [], "ind": None}
+                items.append(cur)
+            if cur["ind"] is None or ind <= cur["ind"]:
+                cur["subs"].append([m[1]])
+                cur["ind"] = ind if cur["ind"] is None else min(cur["ind"], ind)
+            else:
+                cur["subs"][-1].append(s)
+        elif cur is None or (blank and ind == 0):
+            items.append({"head": [s], "subs": [], "ind": None})
+        else:
+            (cur["subs"][-1] if cur["subs"] else cur["head"]).append(s)
+        blank = False
+    out = []
+    for it in items:
+        out += [" ".join(x) for x in it["subs"]] if it["subs"] else [" ".join(it["head"])]
+    return out
+
+
 def review_items(review: str) -> tuple[list[tuple[str, str]], list[str]]:
-    """review.md → ([(질문, 답)], [의견 줄])."""
+    """review.md → ([(질문, 답)], [의견 한 건씩])."""
     qs = []
     for m in re.finditer(r"^###\s+(Q\d+[^\n]*)\n(.*?)(?=^###\s|^##\s|\Z)", review.replace("\r\n", "\n"), re.M | re.S):
         ans = re.search(r"^\s*-\s*\*\*답:\*\*[ \t]*([^\n]*)", m[2], re.M)
         qs.append((m[1].strip(), ans[1].strip() if ans else ""))
-    body = re.sub(r"<!--.*?-->", "", section(review, "의견"), flags=re.S)
-    opinions = [l.strip() for l in body.split("\n") if l.strip() and not l.strip().startswith(">")]
-    return qs, opinions
+    return qs, review_opinions(section(review, "의견"))
 
 
 def stage_gaps(prof: Profile, cid: str, code: str, results: list[str] | None,
@@ -1656,6 +1695,9 @@ def stage_gaps(prof: Profile, cid: str, code: str, results: list[str] | None,
         have = len(parse_table(loop, "반영 기록"))
         if have < need:
             gaps.append(f"「반영 기록」 {have}행 < 받은 답·의견 {need}건 — 하나씩 어디에 반영했는지 적는다")
+        if opinions and notes is not None:      # 멈출 때도 통과할 때도: 무엇을 한 건으로 셌나 반영 기록과 맞춰 보게
+            notes.append(f"의견으로 센 것 {len(opinions)}건 (묶음 머리 불릿은 세지 않음, 반영 기록과 하나씩 맞춰 본다): "
+                         + ", ".join(f"「{o[:40]}{'…' if len(o) > 40 else ''}」" for o in opinions))
         for r in parse_table(read_text(d / REVIEW) or "", "스펙·기획 반영 제안"):
             if not r.get("승인"):
                 gaps.append(f"승인 칸이 빈 반영 제안: {r.get('대상', '')} — {r.get('무엇을 바꾸나', '')}")

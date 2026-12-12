@@ -1413,6 +1413,54 @@ class AuditTest(unittest.TestCase):
         finally:
             r.close()
 
+    HEAD = "// 서버가 잠금을 맡는다(LockTest SCN-AUTH-0001)\n"
+
+    def _audit_with(self, files: dict[str, str]) -> tuple[str, str]:
+        """LockTest 가 진짜 단정으로 잇고, files 는 머리 주석에 ID 를 적은 다른 시험 파일들. (감사 출력, tc-audit.md)"""
+        r = Repo()
+        try:
+            r.change()
+            r.write("server/src/test/LockTest.java",
+                    '@Test\nvoid lock() { // SCN-AUTH-0001\n  login(5);\n  assertThat(locked()).isTrue();\n}\n')
+            for f, body in files.items():
+                r.write(f, body)
+            r.junit(("SCN-AUTH-0001", "pass"))
+            out = r.run("tc", "--change", "add-login-lock", "--audit", "9", "--seed", "1").stdout
+            return out, r.read(".specloop/tc-audit.md")
+        finally:
+            r.close()
+
+    def test_folded_imports_are_not_asserts(self):
+        """접힌 import(prettier 가 긴 import 를 `import {` … `} from '…'` 로 접는다, Python `from x import (` … `)`)의 안쪽 줄도 단정이 아니다."""
+        out, doc = self._audit_with({
+            "server/src/test/web/wrapped.spec.js":
+                self.HEAD + "import {\n  describe,\n  expect as baseExpect,\n  it,\n} from 'vitest'\n",
+            "server/src/test/web/test_wrapped.py":
+                "# 서버가 잠금을 맡는다(LockTest SCN-AUTH-0001)\nfrom helpers import (\n    assert_locked,\n    verify_mail,\n)\n",
+            # 접힌 import 뒤의 진짜 단정은 그대로 센다
+            "server/src/test/web/mixed.spec.js":
+                self.HEAD + "import {\n  expect,\n} from 'vitest'\nexpect(locked()).toBe(true)\n"})
+        self.assertIn("단정 줄이 안 보이는 연결 2 (표본 밖 포함)", out)
+        self.assertIn("  SCN-AUTH-0001 `server/src/test/web/wrapped.spec.js:1`", out)
+        self.assertIn("  SCN-AUTH-0001 `server/src/test/web/test_wrapped.py:1`", out)
+        self.assertNotIn("mixed.spec.js:1`\n", out.split("단정 줄이")[1])
+        self.assertIn("- `5: expect(locked()).toBe(true)`", doc)
+        self.assertNotIn("3: expect,", doc)
+        self.assertNotIn("assert_locked,", doc)
+        self.assertEqual(doc.count("(단정으로 보이는 줄 없음)"), 2)
+
+    def test_require_lines_are_not_asserts(self):
+        """모듈 가져오기 `require('chai')` 줄은 단정이 아니다(한 줄도, 접힌 것도). 조건을 받는 `require(cond)` 는 그대로 센다."""
+        out, doc = self._audit_with({
+            "server/src/test/web/req.spec.js": self.HEAD + "const { expect } = require('chai')\n",
+            "server/src/test/web/req2.spec.js": self.HEAD + "const assert = require(\"node:assert\")\n",
+            "server/src/test/web/req3.spec.js": self.HEAD + "const {\n  expect,\n} = require('chai')\n",
+            "server/src/test/web/Precond.kt": self.HEAD + "require(locked())\n"})
+        self.assertIn("단정 줄이 안 보이는 연결 3 (표본 밖 포함)", out)
+        self.assertNotIn("Precond.kt:1`\n", out.split("단정 줄이")[1])
+        self.assertIn("- `2: require(locked())`", doc)
+        self.assertEqual(doc.count("(단정으로 보이는 줄 없음)"), 3)
+
 
 class BaselineTest(unittest.TestCase):
     """도입 시점 기준선: 그 전 빚은 숫자로만, 새로 생긴 고아만 나열."""

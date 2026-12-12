@@ -65,7 +65,7 @@
 - 큰 저장소에서 `trace`·`asm`이 분 단위로 느리던 문제: 가정 찾기를 `git grep`으로 (큰 모노레포에서 117초 → 3초)
 - 화면 Scenario 가 많은 change 에서 `tc --scaffold` 뼈대가 빈칸뿐이라 스펙 WHEN, THEN 을 TC 문서마다 다시 옮겨 쓰던 것: 뼈대가 스펙 WHEN, THEN 문장을 When, Then 칸에 초안으로 넣는다(Given 은 빈칸 그대로). When, Then 이 모두 스펙 문장 그대로면 `tc`, `stage`, `check` 가 「스펙 문장 그대로」 주의를 내고 `tc.md` 에 「스펙 그대로」로 보인다(관문은 통과)
 - 다른 시험이 맡는 Scenario ID 를 시험 파일 주석(파일 머리 등)에 적으면 그 파일도 그 Scenario 의 시험으로 이어져 표본 감사에 단정 없는 파일이 뽑히던 것: 연결과 판정은 그대로 두고, `tc --audit` 가 단정 줄이 안 보이는 연결을 표본 밖까지 따로 알리고(표본 메모 칸 「단정 줄 없음」) 표본마다 ID 를 적은 줄을 보여 준다. core.md 5절에 「다른 시험을 가리키는 주석에는 ID 를 적지 않는다」
-- 파일 머리 주석에 ID 를 적고 바로 아래 `import { expect } …`, `import static …assertThat`, `from … import assert_…` 가 오면 import 줄을 단정으로 세어 단정 없는 연결 알림이 안 나던 것: 줄머리 import 꼴(`import …`, `from … import …`)은 단정으로 세지 않는다
+- 파일 머리 주석에 ID 를 적고 바로 아래 `import { expect } …`, `import static …assertThat`, `from … import assert_…` 가 오면 import 줄을 단정으로 세어 단정 없는 연결 알림이 안 나던 것: 줄머리 import 꼴(`import …`, `from … import …`), 여러 줄로 접힌 import(`import {` … `} from '…'`, `from … import (` … `)`)의 안쪽 줄, 모듈 가져오기 `require('…')` 줄은 단정으로 세지 않는다(조건을 받는 `require(cond)` 는 그대로 센다)
 
 ## 0.2.0 — 2026-12-03
 

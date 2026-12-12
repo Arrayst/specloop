@@ -1919,18 +1919,25 @@ ASSERT_RE = re.compile(r"assert|expect|verify|should|\.to(Be|Equal|Have|Contain|
                        r"|isNull|isNotNull|hasSize|contains|then\(|must|require\(|check\(", re.I)
 TEST_START_RE = re.compile(r"@Test\b|^\s*(it|test|testWidgets|describe|scenario)\s*\(|^\s*def test_|^\s*(async\s+)?fun\s|^\s*@ParameterizedTest")
 IMPORT_RE = re.compile(r"^\s*(import\b|from\s+\S+\s+import\b)")     # 줄머리 import 꼴은 단정 아님 (import { expect } … 등)
+# 접힌 import 의 첫 줄: `import {`(prettier 가 긴 import 를 접은 꼴, `const {` … `} = require(…)` 도), Python `from x import (`
+FOLDED_IMPORT_RE = re.compile(r"^\s*(?:(?:import|const|let|var)\b[^'\"=]*\{[^}]*|from\s+\S+\s+import\s*\([^)]*)$")
+REQUIRE_RE = re.compile(r"\brequire\s*\(\s*['\"`]")                  # 모듈 가져오기 require('chai') 는 단정 아님 (require(조건) 은 단정)
 
 
 def test_asserts(prof: Profile, loc: str, limit: int = 60) -> list[str]:
-    """file:line(Scenario ID 를 적은 줄)부터 다음 테스트 시작 전까지의 단정 줄."""
+    """file:line(Scenario ID 를 적은 줄)부터 다음 테스트 시작 전까지의 단정 줄. import 줄은 세지 않는다(접힌 import 는 닫는 줄까지)."""
     f, _, n = loc.rpartition(":")
     lines = (read_text(prof.root / f) or "").split("\n")
     start = int(n) if n.isdigit() else 1
-    out = []
+    out, closer = [], ""
     for i in range(start - 1, min(len(lines), start - 1 + limit)):
         if i > start + 1 and TEST_START_RE.search(lines[i]):
             break
-        if ASSERT_RE.search(lines[i]) and not IMPORT_RE.match(lines[i]):
+        if closer:                                    # 접힌 import 안쪽 줄: 닫는 줄까지 단정이 아니다
+            closer = "" if closer in lines[i] else closer
+        elif FOLDED_IMPORT_RE.match(lines[i]):
+            closer = "}" if "{" in lines[i] else ")"
+        elif ASSERT_RE.search(lines[i]) and not IMPORT_RE.match(lines[i]) and not REQUIRE_RE.search(lines[i]):
             out.append(f"{i + 1}: {lines[i].strip()}")
     return out
 
@@ -2016,7 +2023,8 @@ def cmd_audit(prof: Profile, cids: list[str], n: int, seed: int | None, results:
 def audit_ignore_note(prof: Profile) -> str:
     """tc-audit.md 는 커밋하지 않는 작업 파일(저장소 루트에 하나, 호출마다 표본이 쌓인다, 집계는 review.md 「보고」에 남는다).
     git 이 이 파일을 새 파일(`??`)로 보면 `git add -A` 에 딸려 가니 .gitignore 한 줄을 알린다.
-    이미 제외했거나 추적 중(팀이 커밋하기로 한 것)이면 조용하다. 한 번 만들 때만 보므로 doctor·check 에는 두지 않는다."""
+    이미 제외했거나 추적 중(팀이 커밋하기로 한 것)이면 조용하다. 파일이 `??` 인 동안은 `tc --audit` 을 부를 때마다(제외할 때까지)
+    나오고, 파일을 만드는 명령에서만 보므로 doctor·check 에는 두지 않는다."""
     rel = f".specloop/{AUDIT}"
     p = run(["git", "--no-optional-locks", "status", "--porcelain", "--untracked-files=all", "--", rel],
             prof.root, check=False)

@@ -1449,7 +1449,7 @@ class AuditTest(unittest.TestCase):
                 "// 서버가 잠금을 맡는다(LockTest)\ntest('잠금 화면', async () => {\n  await expect(a).toBe(1);\n});\n")
 
     def test_audit_drops_unjudged_rows_whose_link_is_gone(self):
-        """ID 를 지워 연결이 없어진 줄은 판정 전이면 표에서 빠진다(빈 항목이 「판정 안 한 것」에 남지 않는다)."""
+        """ID 를 지워 그 줄 번호에 ID 가 없는 줄은 판정 전이면 표에서 빠진다(빈 항목이 「판정 안 한 것」에 남지 않는다)."""
         r = self._two_links_repo()
         try:
             r.run("tc", "--change", "add-login-lock", "--audit", "9", "--seed", "1")
@@ -1460,14 +1460,14 @@ class AuditTest(unittest.TestCase):
             self.assertIn(self.LOCK_ROW + " 맞음 |", table)
             self.assertNotIn("lock.spec.js:1", table)
             self.assertNotIn("lock.spec.js:1", r.read(self.AUDIT_FILE))          # 내용 절에도 빈 항목이 없다
-            self.assertIn("연결이 없어져 표에서 뺀 줄 1", out)
+            self.assertIn("그 줄 번호에 ID 가 없어 표에서 뺀 줄 1", out)
             self.assertIn("표본 감사 1 · 판정 1 (맞음 1", out)
             self.assertNotIn("판정 안 한 것", out)
         finally:
             r.close()
 
     def test_audit_keeps_judged_rows_whose_link_is_gone(self):
-        """판정한 줄은 연결이 없어져도 지우지 않는다. 집계에도 그대로 세고, 내용 절에 연결 없음을 적는다."""
+        """판정한 줄은 그 줄 번호에 ID 가 없어도 지우지 않는다. 집계에도 그대로 세고, 내용 절에 그 말을 적는다."""
         r = self._two_links_repo()
         try:
             r.run("tc", "--change", "add-login-lock", "--audit", "9", "--seed", "1")
@@ -1476,7 +1476,7 @@ class AuditTest(unittest.TestCase):
             out = r.run("tc", "--change", "add-login-lock", "--audit", "0").stdout
             doc = r.read(self.AUDIT_FILE)
             self.assertIn(self.SPEC_ROW + " 틀린 연결 |", doc.split("## 내용")[0])
-            self.assertIn("### SCN-AUTH-0001 — `server/src/test/web/lock.spec.js:1` (지금은 연결 없음)", doc)
+            self.assertIn("### SCN-AUTH-0001 — `server/src/test/web/lock.spec.js:1` (그 줄 번호에 ID 가 없다)", doc)
             self.assertIn("표본 감사 2 · 판정 2 (맞음 1 · 약함 0 · 틀린 연결 1", out)
             self.assertNotIn("표에서 뺀 줄", out)
         finally:
@@ -1493,14 +1493,14 @@ class AuditTest(unittest.TestCase):
             for cmd in (("tc", "--change", "add-login-lock"), ("check", "--change", "add-login-lock")):
                 out = r.run(*cmd).stdout
                 self.assertIn("표본 감사 1 · 판정 1 (맞음 0 · 약함 1", out)
-                self.assertIn("연결 없음 1", out)
+                self.assertIn("줄 번호에 ID 없음 1 (판정 전, 지웠거나 줄이 밀렸다", out)
                 self.assertNotIn("판정 안 한 것", out)
             self.assertEqual(before, r.read(self.AUDIT_FILE))                       # 집계만 읽고 파일은 안 건드린다
         finally:
             r.close()
 
     def test_audit_keeps_rows_of_other_changes_whose_link_is_alive(self):
-        """표는 저장소에 하나라 다른 change 의 표본이 들어 있다. 그 change 를 안 부른 호출이 그 줄을 「연결 없음」으로 빼면 안 된다."""
+        """표는 저장소에 하나라 다른 change 의 표본이 들어 있다. 그 change 를 안 부른 호출이 그 줄을 「줄 번호에 ID 없음」으로 빼면 안 된다."""
         r = self._two_links_repo()
         try:
             d = "openspec/changes/other-change"
@@ -1515,8 +1515,69 @@ class AuditTest(unittest.TestCase):
             r.run("tc", "--change", "other-change", "--audit", "9", "--seed", "1")
             out = r.run("tc", "--change", "add-login-lock", "--audit", "0").stdout
             self.assertIn("| SCN-OTH-0001 | `server/src/test/OtherTest.java:2` |", r.read(self.AUDIT_FILE).split("## 내용")[0])
-            self.assertNotIn("연결이 없어져", out)
-            self.assertNotIn("연결 없음", out)
+            self.assertNotIn("그 줄 번호에 ID 가 없어", out)
+            self.assertNotIn("줄 번호에 ID 없음", out)
+        finally:
+            r.close()
+
+    def test_audit_line_shift_is_not_called_a_deleted_id_and_shows_the_new_place(self):
+        """시험 파일 윗줄을 고쳐 ID 줄 번호만 밀린 것을 「ID 를 지워 연결이 없어졌다」로 말하지 않는다(그 줄 번호에 ID 가 없다).
+        같은 파일에 같은 Scenario 의 지금 연결이 있으면 새 자리를 보인다. 표 줄의 파일:줄 은 자동으로 바꾸지 않는다."""
+        r = self._two_links_repo()
+        try:
+            r.run("tc", "--change", "add-login-lock", "--audit", "9", "--seed", "1")
+            self._judge(r, LOCK="맞음")                                              # lock.spec.js 줄은 판정 전
+            for f in ("server/src/test/LockTest.java", "server/src/test/web/lock.spec.js"):
+                r.write(f, "// 윗줄\n// 윗줄\n" + r.read(f))                           # ID 는 그대로, 줄 번호만 2씩 밀림
+            note = r.run("tc", "--change", "add-login-lock").stdout
+            self.assertIn("줄 번호에 ID 없음 1 (판정 전, 지웠거나 줄이 밀렸다", note)
+            out = r.run("tc", "--change", "add-login-lock", "--audit", "0").stdout
+            self.assertNotIn("연결이 없어", out)                                     # 연결은 새 줄 번호로 살아 있다
+            self.assertIn("그 줄 번호에 ID 가 없어 표에서 뺀 줄 1 (판정 전이라 지웠다. ID 를 지웠거나 줄이 밀렸다)", out)
+            self.assertIn("  SCN-AUTH-0001 `server/src/test/web/lock.spec.js:1` → 같은 파일의 지금 연결 "
+                          "`server/src/test/web/lock.spec.js:3`", out)
+            self.assertIn("그 줄 번호에 ID 가 없는 줄 1 은 판정했거나 메모를 적은 것이라 표에 남겼다", out)
+            self.assertIn("  SCN-AUTH-0001 `server/src/test/LockTest.java:2` → 같은 파일의 지금 연결 "
+                          "`server/src/test/LockTest.java:4`", out)
+            doc = r.read(self.AUDIT_FILE)
+            self.assertIn(self.LOCK_ROW + " 맞음 |", doc.split("## 내용")[0])         # 판정은 옛 줄 번호 그대로 남는다
+            self.assertNotIn("lock.spec.js:1", doc.split("## 내용")[0])
+            self.assertIn("(그 줄 번호에 ID 가 없다)", doc)
+        finally:
+            r.close()
+
+    def test_audit_file_gone_drops_unjudged_row_and_keeps_judged_row(self):
+        """시험 파일이 없어진 줄: 판정 전이면 표에서 빠지고, 판정한 줄은 남는다."""
+        r = self._two_links_repo()
+        try:
+            r.run("tc", "--change", "add-login-lock", "--audit", "9", "--seed", "1")
+            self._judge(r, SPEC="틀린 연결")                                          # LockTest.java 줄은 판정 전
+            (r.root / "server/src/test/LockTest.java").unlink()
+            (r.root / "server/src/test/web/lock.spec.js").unlink()
+            out = r.run("tc", "--change", "add-login-lock", "--audit", "0").stdout
+            table = r.read(self.AUDIT_FILE).split("## 내용")[0]
+            self.assertNotIn("LockTest.java:2", table)
+            self.assertIn(self.SPEC_ROW + " 틀린 연결 |", table)
+            self.assertIn("그 줄 번호에 ID 가 없어 표에서 뺀 줄 1", out)
+            self.assertIn("그 줄 번호에 ID 가 없는 줄 1 은 판정했거나 메모를 적은 것이라 표에 남겼다", out)
+            self.assertIn("표본 감사 1 · 판정 1 (맞음 0 · 약함 0 · 틀린 연결 1", out)
+        finally:
+            r.close()
+
+    def test_audit_keeps_row_with_only_a_human_memo_when_its_link_is_gone(self):
+        """판정 칸은 비었어도 사람이 메모를 적은 줄은 그 줄 번호에 ID 가 없어도 지우지 않는다. 남긴 이유를 「판정했거나 메모를 적은 것」이라 말한다."""
+        r = self._two_links_repo()
+        try:
+            r.run("tc", "--change", "add-login-lock", "--audit", "9", "--seed", "1")
+            doc = r.read(self.AUDIT_FILE)
+            self.assertIn(self.SPEC_ROW + "  |  |", doc)
+            r.write(self.AUDIT_FILE, doc.replace(self.SPEC_ROW + "  |  |", self.SPEC_ROW + "  | 손으로 쓴 메모 |", 1))
+            self._drop_spec_id(r)
+            out = r.run("tc", "--change", "add-login-lock", "--audit", "0").stdout
+            self.assertIn(self.SPEC_ROW + "  | 손으로 쓴 메모 |", r.read(self.AUDIT_FILE).split("## 내용")[0])
+            self.assertIn("그 줄 번호에 ID 가 없는 줄 1 은 판정했거나 메모를 적은 것이라 표에 남겼다", out)
+            self.assertNotIn("표에서 뺀 줄", out)
+            self.assertIn("표본 감사 2 · 판정 0", out)                                # 메모만 적은 줄은 판정 안 한 것으로 센다
         finally:
             r.close()
 
@@ -1537,6 +1598,7 @@ class AuditTest(unittest.TestCase):
             self.assertIn("이미 있는 표 1줄에 새 표본 1쌍을 더했다", out)
             self.assertIn("집계만 볼 때는 `tc --change <id>`", out)
             self.assertIn("표만 정리할 때는 `--audit 0`", out)
+            self.assertIn("원치 않으면 표에서 새 줄을 지운다", out)                  # 이미 더해진 새 줄을 되돌리는 법
             out = r.run("tc", "--change", "add-login-lock").stdout                   # 집계만: 새 표본이 없다
             self.assertIn("표본 감사 2 · 판정 1", out)
             self.assertEqual(len([l for l in r.read(self.AUDIT_FILE).split("## 내용")[0].splitlines() if l.startswith("| SCN-")]), 2)
@@ -1674,6 +1736,15 @@ class AuditTest(unittest.TestCase):
         self.assertNotIn("Precond.kt:1`\n", out.split("단정 줄이")[1])
         self.assertIn("- `2: require(locked())`", doc)
         self.assertEqual(doc.count("(단정으로 보이는 줄 없음)"), 3)
+
+    def test_require_inside_a_real_assertion_is_still_an_assert(self):
+        """`require(` 가 줄에 있어도 가져오기 문장이 아니라 단정 안에 든 것이면 단정이다(모듈을 못 불러오면 던지는지 보는 꼴 등)."""
+        out, doc = self._audit_with({
+            "server/src/test/web/throws.spec.js": self.HEAD + "expect(() => require('./x')).toThrow()\n",
+            "server/src/test/web/prop.spec.js": self.HEAD + "expect(require('./x').ok).toBe(true)\n"})
+        self.assertNotIn("단정 줄이 안 보이는 연결", out)
+        self.assertIn("- `2: expect(() => require('./x')).toThrow()`", doc)
+        self.assertIn("- `2: expect(require('./x').ok).toBe(true)`", doc)
 
 
 class BaselineTest(unittest.TestCase):

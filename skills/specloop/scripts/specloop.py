@@ -1947,11 +1947,15 @@ TEST_START_RE = re.compile(r"@Test\b|^\s*(it|test|testWidgets|describe|scenario)
 IMPORT_RE = re.compile(r"^\s*(import\b|from\s+\S+\s+import\b)")     # 줄머리 import 꼴은 단정 아님 (import { expect } … 등)
 # 접힌 import 의 첫 줄: `import {`(prettier 가 긴 import 를 접은 꼴, `const {` … `} = require(…)` 도), Python `from x import (`
 FOLDED_IMPORT_RE = re.compile(r"^\s*(?:(?:import|const|let|var)\b[^'\"=]*\{[^}]*|from\s+\S+\s+import\s*\([^)]*)$")
-REQUIRE_RE = re.compile(r"\brequire\s*\(\s*['\"`]")                  # 모듈 가져오기 require('chai') 는 단정 아님 (require(조건) 은 단정)
+# 줄이 모듈 가져오기 문장일 때만 단정이 아니다: `require('chai')`, `const { expect } = require('chai')`, `const e = require('chai').expect;`.
+# require(조건)이나 단정 안에 든 `expect(() => require('./x')).toThrow()` 는 단정이다(줄 어디에든 require(' 가 있다고 빼지 않는다)
+REQUIRE_RE = re.compile(r"^\s*(?:(?:const|let|var)\b[^=]*=\s*)?(?:await\s+)?require\s*\(\s*['\"`][^'\"`]*['\"`]\s*\)"
+                        r"(?:\.\w+)*\s*;?\s*(?://.*)?$")
 
 
 def test_asserts(prof: Profile, loc: str, limit: int = 60) -> list[str]:
-    """file:line(Scenario ID 를 적은 줄)부터 다음 테스트 시작 전까지의 단정 줄. import 줄은 세지 않는다(접힌 import 는 닫는 줄까지)."""
+    """file:line(Scenario ID 를 적은 줄)부터 다음 테스트 시작 전까지의 단정 줄. import, require 가져오기 줄은 세지 않는다
+    (접힌 import 는 닫는 줄까지). 줄 어디에 require(' 가 있다고 빼지 않는다: 단정 안에 든 것은 단정이다."""
     f, _, n = loc.rpartition(":")
     lines = (read_text(prof.root / f) or "").split("\n")
     start = int(n) if n.isdigit() else 1
@@ -1963,7 +1967,7 @@ def test_asserts(prof: Profile, loc: str, limit: int = 60) -> list[str]:
             closer = "" if closer in lines[i] else closer
         elif FOLDED_IMPORT_RE.match(lines[i]):
             closer = "}" if "{" in lines[i] else ")"
-        elif ASSERT_RE.search(lines[i]) and not IMPORT_RE.match(lines[i]) and not REQUIRE_RE.search(lines[i]):
+        elif ASSERT_RE.search(lines[i]) and not IMPORT_RE.match(lines[i]) and not REQUIRE_RE.match(lines[i]):
             out.append(f"{i + 1}: {lines[i].strip()}")
     return out
 
@@ -2010,7 +2014,8 @@ def audit_key(r: dict) -> tuple[str, str]:
 
 
 def audit_gone(prof: Profile, sid: str, loc: str) -> bool:
-    """표의 줄이 가리키던 자리(file:line)에 그 Scenario ID 가 더는 없나. ID 를 지웠거나 파일이 없어졌거나 줄이 밀렸다.
+    """표의 줄이 가리키던 자리(file:line)에 그 Scenario ID 가 더는 없나. ID 를 지웠거나 파일이 없어졌거나 줄이 밀렸다
+    (줄이 밀렸으면 연결은 새 줄 번호로 살아 있을 수 있다: audit_now_at). 표 줄의 파일:줄 은 자동으로 바꾸지 않는다.
     연결은 줄 단위로 ID 를 찾아 잇는다(link_tests). 다른 change 의 표본은 이 호출에서 안 불렀어도 자리에 ID 가 있으면 살아 있다."""
     f, _, n = loc.rpartition(":")
     if not n.isdigit():
@@ -2019,8 +2024,19 @@ def audit_gone(prof: Profile, sid: str, loc: str) -> bool:
     return not (0 < int(n) <= len(lines) and has_id(lines[int(n) - 1], sid))
 
 
+def audit_now_at(pairs: dict, sid: str, loc: str) -> list[str]:
+    """줄이 밀린 표 줄(sid, loc)과 같은 파일에서 같은 Scenario 가 지금 연결된 자리들(이번에 부른 change 안의 연결만)."""
+    f = loc.rpartition(":")[0]
+    return sorted(l for s, l in pairs if s == sid and l != loc and l.rpartition(":")[0] == f)
+
+
+def audit_row_line(pairs: dict, sid: str, loc: str) -> str:
+    now = audit_now_at(pairs, sid, loc)
+    return f"  {sid} `{loc}`" + (" → 같은 파일의 지금 연결 " + ", ".join(f"`{x}`" for x in now) if now else "")
+
+
 def audit_dead(prof: Profile, r: dict) -> bool:
-    """연결이 없어졌고 사람이 손댄 것이 없는 줄(판정 칸이 비고 메모가 비었거나 기계가 채운 것). 이 줄만 표에서 뺀다. 판정한 줄은 남긴다."""
+    """그 줄 번호에 ID 가 없고 사람이 손댄 것이 없는 줄(판정 칸이 비고 메모가 비었거나 기계가 채운 것). 이 줄만 표에서 뺀다. 판정했거나 메모를 적은 줄은 남긴다."""
     return (not r.get("판정", "").strip() and r.get("메모", "").strip() in ("", AUDIT_AUTO_MEMO)
             and audit_gone(prof, *audit_key(r)))
 
@@ -2046,7 +2062,7 @@ def cmd_audit(prof: Profile, cids: list[str], n: int, seed: int | None, results:
     for (sid, loc), _ in rows:
         pr = pairs.get((sid, loc))
         lines.append(f"### {sid} — `{loc}`" + (f" ({pr['change']} · {pr['result']})" if pr else
-                                                  " (지금은 연결 없음)" if audit_gone(prof, sid, loc) else " (이번에 부른 change 밖)"))
+                                                  " (그 줄 번호에 ID 가 없다)" if audit_gone(prof, sid, loc) else " (이번에 부른 change 밖)"))
         if pr:
             lines.append(f"ID 를 적은 줄: `{id_line(prof, loc)}`")
             lines += ["그러면:"] + [f"- {x}" for x in pr["thens"] or ["(스펙 본문에 THEN 없음)"]]
@@ -2056,16 +2072,19 @@ def cmd_audit(prof: Profile, cids: list[str], n: int, seed: int | None, results:
     print(f"표본 감사: {out} · 새 표본 {len(pick)} (연결 쌍 {len(pairs)} · 이미 표에 {len(keep)})")
     if keep and pick:
         print(f"이미 있는 표 {len(keep)}줄에 새 표본 {len(pick)}쌍을 더했다(`--audit` 은 부를 때마다 더한다). "
-              "집계만 볼 때는 `tc --change <id>` 만 부르고, 새 표본 없이 표만 정리할 때는 `--audit 0` 을 쓴다.")
+              "집계만 볼 때는 `tc --change <id>` 만 부르고, 새 표본 없이 표만 정리할 때는 `--audit 0` 을 쓴다. "
+              "원치 않으면 표에서 새 줄을 지운다.")
     if dead:
-        print(f"연결이 없어져 표에서 뺀 줄 {len(dead)} (판정 전이라 지웠다):")
+        print(f"그 줄 번호에 ID 가 없어 표에서 뺀 줄 {len(dead)} (판정 전이라 지웠다. ID 를 지웠거나 줄이 밀렸다):")
         for sid, loc in dead[:10]:
-            print(f"  {sid} `{loc}`")
+            print(audit_row_line(pairs, sid, loc))
         if len(dead) > 10:
             print(f"  … 외 {len(dead) - 10}")
     kept_gone = [k for k in keep if k not in pairs and audit_gone(prof, *k)]
     if kept_gone:
-        print(f"연결이 없는 줄 {len(kept_gone)} 은 판정한 것이라 표에 남겼다(집계에는 그대로 센다).")
+        print(f"그 줄 번호에 ID 가 없는 줄 {len(kept_gone)} 은 판정했거나 메모를 적은 것이라 표에 남겼다(집계에는 그대로 센다).")
+        for sid, loc in [k for k in kept_gone if audit_now_at(pairs, *k)][:10]:     # 줄이 밀렸으면 새 자리로 판정을 옮겨 적는다
+            print(audit_row_line(pairs, sid, loc))
     if bare:
         print(f"단정 줄이 안 보이는 연결 {len(bare)} (표본 밖 포함) — ID 가 다른 시험을 가리키는 주석에만 있으면"
               " 그 주석에서 ID 를 지운다(지우기 전까지 이 파일도 그 Scenario 의 시험으로 이어진다). 표본에 있으면"
@@ -2104,7 +2123,7 @@ def audit_note(prof: Profile) -> str:
     all_rows = parse_table(read_text(p) or "", "표본")
     if not all_rows:
         return ""
-    rows = [r for r in all_rows if not audit_dead(prof, r)]      # 연결이 없어진 판정 전 줄은 「판정 안 한 것」에 세지 않는다
+    rows = [r for r in all_rows if not audit_dead(prof, r)]      # 그 줄 번호에 ID 가 없는 판정 전 줄은 「판정 안 한 것」에 세지 않는다
     gone = len(all_rows) - len(rows)
     got = {v: sum(1 for r in rows if r.get("판정", "").strip() == v) for v in AUDIT_VERDICTS}
     done = sum(got.values())
@@ -2112,7 +2131,7 @@ def audit_note(prof: Profile) -> str:
     rate = f" — 맞음이 아닌 비율 {round(100 * bad / done)}%" if done else ""
     return (f"표본 감사 {len(rows)} · 판정 {done} (" + " · ".join(f"{k} {v}" for k, v in got.items()) + f"){rate}"
             + (f" · 판정 안 한 것 {len(rows) - done}" if len(rows) > done else "")
-            + (f" · 연결 없음 {gone} (판정 전, 다음 `--audit` 이 표에서 뺀다)" if gone else "")
+            + (f" · 줄 번호에 ID 없음 {gone} (판정 전, 지웠거나 줄이 밀렸다. 다음 `--audit` 이 표에서 뺀다)" if gone else "")
             + " — 「통과」는 ID 연결 + 실행 통과일 뿐, 그 Scenario 를 검증하는지는 이 표가 본다")
 
 

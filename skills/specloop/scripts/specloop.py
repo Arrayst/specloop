@@ -1171,7 +1171,7 @@ def tc_doc_gaps(rows: list[dict]) -> tuple[list[str], list[str]]:
         if tc["state"] == "형식 오류":
             errs += [f"{r['id']} TC 문서 {e}" for e in tc["errors"][:5]]
         elif tc["state"] == "낡음":
-            errs.append(f"{r['id']} 스펙 Scenario 가 바뀌었다 — tc --change <id> --scaffold 로 「# 스펙」 주석을 새 문장으로"
+            errs.append(f"{r['id']} 스펙 Scenario 가 바뀌었다 — 주석이 옛 문장이면 tc --change <id> --scaffold 로 「# 스펙」 주석을 새 문장으로"
                         f" 바꾸고(단계, 지문은 그대로) 단계를 다시 맞춘 뒤 tc --stamp {r['id']}")
         elif tc["state"] == "막힘":
             waits.append(f"{r['id']} TC 문서 막힘: {tc['blocked']}")
@@ -1227,31 +1227,55 @@ def spec_copy(steps: list[dict], scn: dict | None) -> bool:
     return bool(act) and all(norm(s["text"]) in spec[s["kind"]] for s in act)
 
 
-SPEC_NOTE_RE = re.compile(r"^\s*#\s*스펙 (?:GIVEN|WHEN|THEN)\s*[:：]")
+SPEC_NOTE_RE = re.compile(r"^(\s*)#\s*스펙 (GIVEN|WHEN|THEN)\s*[:：]\s*(.*?)\s*$")     # 줄 끝 문자(\r\n)는 뺀 줄에 맞춘다
+
+
+def spec_notes_of(text: str) -> list[tuple[str, str]]:
+    """TC 문서의 「# 스펙 WHEN/THEN/GIVEN: 문장」 주석 → [(종류, 문장)]. 콜론은 반각, 전각 모두."""
+    return [(m[2], m[3]) for l in text.split("\n") if (m := SPEC_NOTE_RE.match(l))]
 
 
 def refresh_spec_notes(text: str, scn: dict) -> str:
     """TC 문서의 「# 스펙 WHEN/THEN」 주석(뼈대가 넣은 스펙 사본)만 지금 스펙 문장으로 바꾼다.
 
     단계, 태그, 지문은 건드리지 않는다(사람이 단계를 다시 맞췄다는 표시는 tc --stamp 몫).
-    주석 줄이 하나도 없는 문서는 그대로 둔다. 주석 묶음은 첫 주석 줄 자리에 다시 쓴다.
+    주석 줄이 하나도 없는 문서는 그대로 두고, 있는 종류(WHEN, THEN)만 다시 쓴다(사람이 지운 종류는 되살리지 않는다).
+    주석 문장이 이미 지금 스펙과 같으면 모양(다른 줄 위로 옮김, 전각 콜론)이 달라도 건드리지 않는다.
+    줄마다 끝 문자(LF, CRLF)를 그대로 두고, 새 주석 줄은 첫 주석 줄의 끝 문자를 따른다.
     """
-    eol = "\r\n" if "\r\n" in text else "\n"
-    lines = text.split(eol)
-    idx = [i for i, l in enumerate(lines) if SPEC_NOTE_RE.match(l)]
-    if not idx:
+    lines = re.findall(r"[^\n]*\n|[^\n]+", text)          # 줄 끝 문자를 붙여 나눈다(parse_feature 와 같이 \n 이 줄 끝)
+    found = [(i, m) for i, l in enumerate(lines) if (m := SPEC_NOTE_RE.match(l.rstrip("\r\n")))]
+    if not found:
         return text
-    ind = re.match(r"\s*", lines[idx[0]])[0]
-    new = [f"{ind}# 스펙 {k}: {t}" for k, t in spec_parts(scn["body"])]
-    drop = set(idx)
+    kinds = {m[2] for _, m in found}
+    want = [(k, t) for k, t in spec_parts(scn["body"]) if k in kinds]
+    if [(m[2], m[3]) for _, m in found] == want:
+        return text
+    eol_of = lambda l: l[len(l.rstrip("\r\n")):]
+    first, m0 = found[0]
+    eol = eol_of(lines[first]) or next((e for e in map(eol_of, lines) if e), "\n")
+    drop = {i for i, _ in found}
     rest = [l for i, l in enumerate(lines) if i not in drop]
-    return eol.join(rest[:idx[0]] + new + rest[idx[0]:])
+    new = [f"{m0[1]}# 스펙 {k}: {t}{eol}" for k, t in want]
+    return "".join(rest[:first] + new + rest[first:])
+
+
+def report_spec_note_change(prof: Profile, p: Path, old: str, new: str, how: str) -> None:
+    """바뀐 「# 스펙」 주석 문장을 전, 지금으로 보인다(--scaffold 와 --stamp 가 같이 쓴다)."""
+    before, after = spec_notes_of(old), spec_notes_of(new)
+    print(f"  스펙 주석: {rel(prof, p)} ({how})")
+    for k, t in before:
+        if (k, t) not in after:
+            print(f"      전: {t}")
+    for k, t in after:
+        if (k, t) not in before:
+            print(f"      지금: {t}")
 
 
 def stamp_feature(text: str, h: str) -> str:
     if re.search(r"@spec-[0-9a-f]+", text):
         return re.sub(r"@spec-[0-9a-f]+", f"@spec-{h}", text, count=1)
-    return re.sub(r"^(\s*)(@\S.*)$", rf"\1\2 @spec-{h}", text, count=1, flags=re.M)
+    return re.sub(r"^(\s*)(@\S[^\r\n]*)(?=\r?$)", rf"\1\2 @spec-{h}", text, count=1, flags=re.M)     # CRLF 줄도 \r 앞에 붙인다
 
 
 def latest_features(prof: Profile) -> dict[str, Path]:
@@ -1808,29 +1832,30 @@ def tc_docs(prof: Profile, cid: str, d: Path, a) -> None:
                 new = refresh_spec_notes(text, scns[r["id"]])
                 if new != text:
                     write_utf8(p, new)
-                    old_n = [l.strip() for l in text.splitlines() if SPEC_NOTE_RE.match(l)]
-                    new_n = [l.strip() for l in new.splitlines() if SPEC_NOTE_RE.match(l)]
-                    print(f"  스펙 주석: {rel(prof, p)} (단계, 지문은 그대로. 단계를 다시 맞춘 뒤 tc --stamp {r['id']})")
-                    for l in old_n:
-                        if l not in new_n:
-                            print(f"      전: {re.split(r'[:：]', l, maxsplit=1)[1].strip()}")
-                    for l in new_n:
-                        if l not in old_n:
-                            print(f"      지금: {re.split(r'[:：]', l, maxsplit=1)[1].strip()}")
+                    report_spec_note_change(prof, p, text, new,
+                                            f"단계, 지문은 그대로. 단계를 다시 맞춘 뒤 tc --stamp {r['id']}")
                     made += 1
         if not made:
-            print("  뼈대를 만들 Scenario 없음 (loop.md 「Scenario」 표 화면=예 또는 수동인데 TC 문서가 없는 것)")
+            stale = [r["id"] for r in rows if (r.get("tc") or {}).get("state") == "낡음"]
+            if stale:     # 낡음 메시지가 시킨 대로 했는데 「문서가 없는 것」 말을 듣지 않게
+                print("  주석은 이미 지금 스펙이다(또는 주석 줄이 없다). 단계를 다시 맞춘 뒤 tc --stamp " + " ".join(stale))
+            else:
+                print("  뼈대를 만들 Scenario 없음 (loop.md 「Scenario」 표 화면=예 또는 수동인데 TC 문서가 없는 것)")
     for sid in a.stamp or []:
         p = feature_path(d, sid)
         if sid not in scns or not p.exists():
             raise UsageError(f"{sid}: 이 change 의 Scenario 나 TC 문서가 없다")
         h = scn_hash(scns[sid])
-        text = stamp_feature(refresh_spec_notes(read_text(p) or "", scns[sid]), h)
+        old = read_text(p) or ""
+        refreshed = refresh_spec_notes(old, scns[sid])
+        text = stamp_feature(refreshed, h)
         res = parse_feature(text, sid, scns[sid])
         if res["errors"]:
             raise UsageError(f"{sid}: 형식 오류가 있어 지문을 찍지 않는다 — " + " / ".join(res["errors"][:5]))
         write_utf8(p, text)
         print(f"  지문: {rel(prof, p)} @spec-{h}")
+        if refreshed != old:
+            report_spec_note_change(prof, p, old, refreshed, "지문과 같이 지금 스펙으로")
 
 
 def result_note(prof: Profile, count: dict) -> str:

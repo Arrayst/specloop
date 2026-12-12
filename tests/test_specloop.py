@@ -408,8 +408,10 @@ class TcDocTest(unittest.TestCase):
         return [l.strip() for l in self.r.read(self.feat).split("\n") if l.strip().startswith("# 스펙 ")]
 
     def stale_doc(self) -> None:
-        """다시 맞춰 지문을 찍은 TC 문서가 있고, 그 뒤 스펙 WHEN 문장이 바뀐 상태."""
-        self.r.write(self.feat, FEATURE.format(stamp="@spec-00000000"))
+        """다시 맞춰 지문을 찍은 TC 문서가 있고, 그 뒤 스펙 WHEN 문장이 바뀐 상태. 주석은 WHEN, THEN 둘 다 있다."""
+        self.r.write(self.feat, FEATURE.format(stamp="@spec-00000000").replace(
+            "    # 스펙 WHEN: a user fails login 5 times\n",
+            "    # 스펙 WHEN: a user fails login 5 times\n    # 스펙 THEN: the account is locked\n"))
         self.r.run("tc", "--change", "add-login-lock", "--stamp", "SCN-AUTH-0001")
         d = "openspec/changes/add-login-lock/specs/auth/spec.md"
         self.r.write(d, self.r.read(d).replace("a user fails login 5 times", "a user fails login 3 times"))
@@ -456,6 +458,94 @@ class TcDocTest(unittest.TestCase):
         out = self.stage_check().stdout
         self.assertIn("--scaffold 로 「# 스펙」 주석을 새 문장으로", out)
         self.assertIn("tc --stamp SCN-AUTH-0001", out)
+        self.assertIn("주석이 옛 문장이면", out)                  # 주석이 이미 새 문장이면 --scaffold 는 할 일이 없다
+
+    def test_scaffold_with_nothing_to_change_says_so_when_doc_is_stale(self):
+        """주석이 이미 지금 스펙인데 낡음이 남은 문서: 「뼈대 없음」이 아니라 다음 할 일(단계 맞추고 stamp)을 말한다."""
+        self.stale_doc()
+        self.r.run("tc", "--change", "add-login-lock", "--scaffold")                      # 주석 갱신
+        out = self.r.run("tc", "--change", "add-login-lock", "--scaffold").stdout        # 바뀔 것 없음, 낡음은 남음
+        self.assertNotIn("뼈대를 만들 Scenario 없음", out)
+        self.assertIn("주석은 이미 지금 스펙이다", out)
+        self.assertIn("tc --stamp SCN-AUTH-0001", out)
+        self.r.run("tc", "--change", "add-login-lock", "--stamp", "SCN-AUTH-0001")
+        out = self.r.run("tc", "--change", "add-login-lock", "--scaffold").stdout        # 낡음도 없으면 전과 같은 말
+        self.assertIn("뼈대를 만들 Scenario 없음", out)
+
+    def test_stamp_shows_which_note_sentences_changed(self):
+        """--stamp 가 주석을 바꾸면 --scaffold 와 같이 전, 지금을 보인다. 주석이 이미 맞으면 지문 줄만."""
+        self.stale_doc()
+        res = self.r.run("tc", "--change", "add-login-lock", "--stamp", "SCN-AUTH-0001")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("지문: " + self.feat + " @spec-", res.stdout)
+        self.assertIn("스펙 주석: " + self.feat, res.stdout)
+        self.assertIn("전: a user fails login 5 times", res.stdout)
+        self.assertIn("지금: a user fails login 3 times", res.stdout)
+        res = self.r.run("tc", "--change", "add-login-lock", "--stamp", "SCN-AUTH-0001")
+        self.assertEqual(res.returncode, 0)
+        self.assertIn("지문: ", res.stdout)
+        self.assertNotIn("스펙 주석:", res.stdout)
+
+    def test_scaffold_refreshes_notes_in_mixed_line_endings(self):
+        """LF 위주 문서에 CRLF 줄이 섞여도 주석이 바뀌고, 줄마다 끝 문자는 그대로다. 새 주석 줄은 첫 주석 줄의 끝 문자를 따른다."""
+        self.stale_doc()
+        text = self.r.read(self.feat)
+        first_note = "    # 스펙 WHEN: a user fails login 5 times\n"
+        given = "    And 관리자 로그인 화면이 열려 있다\n"
+        self.assertIn(first_note, text)
+        self.assertIn(given, text)
+        mixed = text.replace(first_note, first_note[:-1] + "\r\n").replace(given, given[:-1] + "\r\n")
+        self.r.write(self.feat, mixed)
+        res = self.r.run("tc", "--change", "add-login-lock", "--scaffold")
+        self.assertIn("스펙 주석: " + self.feat, res.stdout)
+        self.assertEqual(self.spec_notes(), ["# 스펙 WHEN: a user fails login 3 times",
+                                             "# 스펙 THEN: the account is locked"])
+        after = self.r.read(self.feat)
+        self.assertEqual(after.count("\r\n"), 3)                 # Given 줄 + 첫 주석 줄을 따른 새 주석 둘
+        self.assertIn("# 스펙 THEN: the account is locked\r\n", after)
+        rest = lambda t: [l for l in t.splitlines(keepends=True) if "# 스펙 " not in l]
+        self.assertEqual(rest(after), rest(mixed))               # 주석 말고는 줄마다 바이트 그대로
+
+    def test_scaffold_and_stamp_keep_crlf_documents_crlf(self):
+        self.stale_doc()
+        self.r.write(self.feat, self.r.read(self.feat).replace("\n", "\r\n"))
+        self.r.run("tc", "--change", "add-login-lock", "--scaffold")
+        after = self.r.read(self.feat)
+        self.assertIn("# 스펙 WHEN: a user fails login 3 times\r\n", after)
+        self.assertNotRegex(after, r"(?<!\r)\n")                 # 맨 LF 줄이 생기지 않는다
+        self.r.run("tc", "--change", "add-login-lock", "--stamp", "SCN-AUTH-0001")
+        self.assertNotRegex(self.r.read(self.feat), r"(?<!\r)\n")
+        self.assertEqual(self.stage_check().returncode, 0)
+        # 지문 태그가 아직 없는 CRLF 문서에 처음 찍어도 태그 줄의 끝 문자(\r\n)가 깨지지 않는다
+        self.r.write(self.feat, FEATURE.format(stamp="").replace("\n", "\r\n"))
+        self.r.run("tc", "--change", "add-login-lock", "--stamp", "SCN-AUTH-0001")
+        text = self.r.read(self.feat)
+        self.assertRegex(text, r"@SCN-AUTH-0001 +@spec-[0-9a-f]{8}\r\n")
+        self.assertNotRegex(text, r"\r(?!\n)")                   # CR 이 줄 가운데에 남지 않는다
+        self.assertEqual(self.stage_check().returncode, 0)
+
+    def test_scaffold_leaves_docs_alone_whose_notes_already_match(self):
+        """주석 문장이 지금 스펙과 같으면 모양이 달라도(다른 줄 위로 옮김, 전각 콜론) 파일을 쓰지 않는다. 바이트 그대로."""
+        self.r.run("tc", "--change", "add-login-lock", "--scaffold")        # 뼈대: WHEN, THEN 주석
+        text = self.r.read(self.feat)
+        then_note = "    # 스펙 THEN: the account is locked\n"
+        self.assertIn(then_note, text)
+        odd = text.replace(then_note, "").replace(
+            "    # 근거: THEN 1\n", "    # 근거: THEN 1\n    # 스펙 THEN：the account is locked\n", 1)
+        self.assertNotEqual(odd, text)
+        self.r.write(self.feat, odd)
+        out = self.r.run("tc", "--change", "add-login-lock", "--scaffold").stdout
+        self.assertNotIn("스펙 주석:", out)
+        self.assertEqual(self.r.read(self.feat), odd)
+
+    def test_scaffold_does_not_bring_back_note_kinds_the_user_removed(self):
+        """사람이 일부러 지운 종류(THEN 주석)는 스펙이 바뀌어도 되살리지 않는다. 있는 주석(WHEN)만 새 문장으로."""
+        self.stale_doc()
+        self.r.write(self.feat, self.r.read(self.feat).replace("    # 스펙 THEN: the account is locked\n", ""))
+        self.r.run("tc", "--change", "add-login-lock", "--scaffold")
+        self.assertEqual(self.spec_notes(), ["# 스펙 WHEN: a user fails login 3 times"])
+        self.r.run("tc", "--change", "add-login-lock", "--stamp", "SCN-AUTH-0001")
+        self.assertEqual(self.spec_notes(), ["# 스펙 WHEN: a user fails login 3 times"])
 
     def test_doc_cannot_go_beyond_spec(self):
         bad = FEATURE.format(stamp="").replace("# 근거: 화면", "# 근거: 정책 필요").replace("# 근거: THEN 1\n", "")

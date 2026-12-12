@@ -589,6 +589,24 @@ class TcDocTest(unittest.TestCase):
         self.assertIn("tc --stamp SCN-AUTH-0001", out)
         self.assertEqual(self.r.read(self.feat), before)                                   # 새 종류를 되살리지 않는다
 
+    def test_scaffold_does_not_ask_for_stamp_when_the_fingerprint_is_current(self):
+        """리뷰 6회차 2-1: 지문이 지금 스펙과 같은 문서의 옛 문장만 고칠 때는 「단계를 다시 맞춘 뒤 tc --stamp」 안내를 붙이지 않고 stamp 가 필요 없다고 한다.
+        스펙이 바뀌어 지문이 낡은 문서는 뼈대의 빈칸이 남은 형식 오류 상태여도 지문만 보고 안내를 붙인다(tc 상태가 「형식 오류」여도 낡음이다)."""
+        d = "openspec/changes/add-login-lock/specs/auth/spec.md"
+        self.r.write(d, self.r.read(d).replace("- **THEN** the account is locked",
+                                               "- **THEN** the account is locked\n- **AND** a notice email is sent"))
+        self.r.run("tc", "--change", "add-login-lock", "--scaffold")                        # 뼈대: 지문은 지금 스펙, 빈칸이 남아 형식 오류
+        self.r.write(self.feat, self.r.read(self.feat).replace("# 스펙 THEN: a notice email is sent", "# 스펙 THEN: (메일 발송)"))
+        out = self.r.run("tc", "--change", "add-login-lock", "--scaffold").stdout          # 지문은 새것인데 주석만 옛 문장
+        self.assertIn("전: (메일 발송)", out)
+        self.assertIn("지금: a notice email is sent", out)
+        self.assertNotIn("tc --stamp", out)
+        self.assertIn("단계, 지문은 그대로(지문이 지금 스펙이라 stamp 필요 없음)", out)
+        self.r.write(d, self.r.read(d).replace("a user fails login 5 times", "a user fails login 3 times"))     # 스펙 문장이 바뀜: 지문이 낡음
+        out = self.r.run("tc", "--change", "add-login-lock", "--scaffold").stdout
+        self.assertIn("지금: a user fails login 3 times", out)
+        self.assertIn("단계, 지문은 그대로. 단계를 다시 맞춘 뒤 tc --stamp SCN-AUTH-0001", out)
+
     UNLOCK_DOC = textwrap.dedent("""\
         # specloop TC 문서
         @SCN-AUTH-0002 @spec-00000000

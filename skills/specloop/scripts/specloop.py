@@ -1900,8 +1900,11 @@ def tc_docs(prof: Profile, cid: str, d: Path, a) -> None:
                 new = refresh_spec_notes(text, scns[r["id"]])
                 if new != text:
                     write_utf8(p, new)
+                    # 지문이 지금 스펙과 같으면 옛 문장만 고친 것이라 stamp 가 필요 없다. 지문 값만 본다(뼈대의 빈칸 등 형식 오류가 있으면 tc 상태가 낡음이 아니라 형식 오류로 나온다)
+                    current = (r.get("tc") or {}).get("stamp") == scn_hash(scns[r["id"]])
                     report_spec_note_change(prof, p, text, new,
-                                            f"단계, 지문은 그대로. 단계를 다시 맞춘 뒤 tc --stamp {r['id']}")
+                                            "단계, 지문은 그대로(지문이 지금 스펙이라 stamp 필요 없음)" if current
+                                            else f"단계, 지문은 그대로. 단계를 다시 맞춘 뒤 tc --stamp {r['id']}")
                     made += 1
         if not made:
             stale = [r["id"] for r in rows if (r.get("tc") or {}).get("state") == "낡음"]

@@ -92,7 +92,7 @@ start 를 끝낸 뒤(`loop.md` 단계가 이미 `1-start`) 새 근거가 생겨 
    - 동작이 바뀜 → **스펙 델타를 먼저 고치고**, 테스트, 코드 순서로
    - 기획이 바뀌어야 함 → review.md 「스펙·기획 반영 제안」에 올리고 **승인받은 것만** 반영(기획 저장소가 따로면 그쪽 PR로)
 3. 승인된 가정의 `TODO(ASM-…)` 줄 삭제, 가정 표 상태 갱신.
-4. loop.md 「반영 기록」에 한 행씩: 받은 것 → 고친 곳.
+4. loop.md 「반영 기록」에 한 행씩: 받은 것 → 고친 곳. 고친 곳은 파일(과 줄이나 함수), 스펙 Scenario ID, 커밋 제목으로 적는다. 커밋 해시는 push 직전 rebase, squash 병합, amend 에 바뀌어 archive 된 loop.md 가 없는 커밋을 가리키게 되니 적지 않는다(꼭 적으려면 PR 에 올린 뒤의 해시이고, squash 병합이면 그것도 바뀐다). 이 구절은 에이전트 지침이고 검사는 행 수만 센다.
 5. Scenario가 바뀌었으면 `tc --change <id> --scaffold`(이미 있는 TC 문서의 「# 스펙」 주석만 새 문장으로, 바뀐 문장을 전, 지금으로 보여 줌)로 무엇이 바뀌었나 보고 TC 문서 단계를 다시 맞춘 뒤 `tc --change <id> --stamp <ID>`(ID 여러 개 가능, 한 줄 예시는 core.md 「지문」), 테스트도 바꾸고 실행 → `tc --change <id> --write`.
 6. 같은 브랜치에서 `openspec archive <id> --yes`(프로필 `archive = "after_merge"`면 건너뛰고 QA 뒤 따로) → `openspec/specs/` 반영 확인. loop.md·review.md·tc.md·`tc/`도 같이 옮겨진다. 새 capability면 기준본 `## Purpose`의 자리표시(TBD) 줄을 델타 `## Purpose` 문장(1단계 5번)으로 바꿔 archive 커밋에 같이 넣는다. OpenSpec이 옮겨 주지 않는다(`after_merge`로 따로 archive할 때도 같다). archive가 「current spec contains scenario(s) not present in the modified block」으로 멈추면(아무 파일도 바뀌지 않는다) 1단계 4번 아래 안내대로 기준본 Scenario 머리줄을 델타와 같게 고치고 다시 archive한다.
 7. `check --change <id> --results <결과 glob>` (merge 기준). 실패하면 고치고 다시. 같은 관문이 3번 연속 실패하면 원인과 함께 보고하고 멈춘다.

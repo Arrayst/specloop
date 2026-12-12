@@ -2016,6 +2016,56 @@ class AuditTest(unittest.TestCase):
                                                base + "web/footer.spec.js:1", base + "web/footer.spec.js:74"]))
         self.assertNotIn("한 쌍으로 센다", out)
 
+    def test_audit_does_not_fold_dotted_or_group_test_lines_into_the_test_before(self):
+        """리뷰 6회차 3-1: `it.skip`, `it.each`, `test.describe` 처럼 점이 붙은 시험 줄과 Dart `group` 도 시험 시작 줄이다. 같은 Scenario ID 를 가진
+        앞 시험(60줄 안)의 몸통으로 보면 한 쌍에 가려져 표본에서 사라진다. 시험마다 따로 뽑힌다(묶음 안내도 없다)."""
+        first = "it('SCN-AUTH-0001 5회 잠김', () => {\n  expect(lock(5)).toBe(true);\n});\n"
+        out, locs, _ = self._audit_pairs({
+            "server/src/test/web/skip.spec.js": first + "it.skip('SCN-AUTH-0001 4회 안 잠김', () => {\n  expect(lock(4)).toBe(false);\n});\n",
+            "server/src/test/web/only.spec.js": first + "it.only('SCN-AUTH-0001 3회 안 잠김', () => {\n  expect(lock(3)).toBe(false);\n});\n",
+            "server/src/test/web/each.spec.js": first + "it.each([1, 2])('SCN-AUTH-0001 %i회 안 잠김', (n) => {\n  expect(lock(n)).toBe(false);\n});\n",
+            "server/src/test/web/describe_each.spec.js": first + "describe.each([1, 2])('SCN-AUTH-0001 %i회', (n) => {\n  it('안 잠김', () => {\n    expect(lock(n)).toBe(false);\n  });\n});\n",
+            "server/src/test/web/pw.spec.js":
+                "test('SCN-AUTH-0001 잠금 화면', async ({ page }) => {\n  await expect(page).toHaveURL(/lock/);\n});\n"
+                "test.describe('SCN-AUTH-0001 해제', () => {\n  test('풀린다', async ({ page }) => {\n    await expect(page).toHaveURL(/ok/);\n  });\n});\n",
+            "server/src/test/lock_test.dart":
+                "void main() {\n  testWidgets('SCN-AUTH-0001 잠금 화면', (t) async {\n    expect(find.text('잠김'), findsOneWidget);\n  });\n\n"
+                "  group('SCN-AUTH-0001 해제 흐름', () {\n    testWidgets('풀린다', (t) async {\n      expect(find.text('풀림'), findsOneWidget);\n    });\n  });\n}\n"})
+        base = "server/src/test/"
+        self.assertEqual(sorted(locs), sorted([base + "web/" + x for x in (
+            "skip.spec.js:1", "skip.spec.js:4", "only.spec.js:1", "only.spec.js:4", "each.spec.js:1", "each.spec.js:4",
+            "describe_each.spec.js:1", "describe_each.spec.js:4", "pw.spec.js:1", "pw.spec.js:4")] + [base + "lock_test.dart:2", base + "lock_test.dart:6"]))
+        self.assertIn("(연결 쌍 12 · 이미 표에 0)", out)
+        self.assertNotIn("한 쌍으로 센다", out)
+
+    def test_audit_does_not_fold_a_notice_comment_after_a_closed_test(self):
+        """리뷰 6회차 3-3: 시험이 닫힌 뒤(`});` 가 시험 시작 줄과 같은 들여쓰기로 나온 뒤)의 주석은 그 시험의 몸통이 아니다. 같은 ID 를 가진
+        시험이 60줄 안에 있어도 따로 뽑고, 다른 시험을 가리키는 주석이라 단정 줄이 안 보이는 연결로 알린다(제보 17)."""
+        out, locs, _ = self._audit_pairs({"server/src/test/web/foot.spec.js": (
+            "it('SCN-AUTH-0001 잠금', () => {\n  expect(a).toBe(1);\n});\n\n// 서버가 잠금을 맡는다(LockTest SCN-AUTH-0001)\n")})
+        self.assertEqual(sorted(locs), ["server/src/test/web/foot.spec.js:1", "server/src/test/web/foot.spec.js:5"])
+        self.assertNotIn("한 쌍으로 센다", out)
+        self.assertIn("단정 줄이 안 보이는 연결 1 (표본 밖 포함)", out)
+        self.assertIn("  SCN-AUTH-0001 `server/src/test/web/foot.spec.js:5`", out)
+
+    def test_audit_still_groups_when_blocks_close_inside_the_test_or_the_signature_line_follows(self):
+        """시험 안에서 닫히는 더 깊은 블록(`  }`)이나, 시험 시작 줄과 같은 들여쓰기로 이어지는 선언 줄(Java `void lock() {`, Dart 가 긴 이름 뒤에 두는
+        `) async {`, Python `):`)은 시험이 닫힌 표시가 아니다. 한 시험의 주석과 이름은 그대로 한 쌍이다."""
+        out, locs, _ = self._audit_pairs({
+            "server/src/test/web/nested.spec.js": (
+                "it('SCN-AUTH-0001 잠금', () => {\n  if (a) {\n    prepare();\n  }\n  // SCN-AUTH-0001 5회 실패하면 잠긴다\n  expect(a).toBe(1);\n});\n"),
+            "server/src/test/LockTest.java": (
+                "class LockTest {\n  // SCN-AUTH-0001 5회 실패하면 잠긴다\n  @Test\n  void lock() {\n    // SCN-AUTH-0001 본문\n"
+                "    assertThat(locked()).isTrue();\n  }\n}\n"),
+            "server/src/test/long_test.dart": (
+                "void main() {\n  group('lock', () {\n    testWidgets('SCN-AUTH-0001 긴 이름', (\n      tester,\n    ) async {\n"
+                "      // SCN-AUTH-0001 5회 실패하면 잠긴다\n      expect(find.text('잠김'), findsOneWidget);\n    });\n  });\n}\n"),
+            "server/src/test/test_lock.py": (
+                "@pytest.mark.scn('SCN-AUTH-0001')\ndef test_lock(\n    client,\n):\n    \"\"\"SCN-AUTH-0001 5회 실패\"\"\"\n    assert locked(client)\n")})
+        base = "server/src/test/"
+        self.assertEqual(sorted(locs), sorted([base + "LockTest.java:5", base + "web/nested.spec.js:1", base + "long_test.dart:3", base + "test_lock.py:5"]))
+        self.assertIn("(ID 를 적은 줄 8 → 쌍 4)", out)
+
     def test_audit_does_not_pick_same_test_again_when_old_table_has_its_lines(self):
         """옛 판이 한 시험을 두 줄(:3 주석, :4 이름)로 따로 뽑아 표에 올렸다. 표에 그 시험의 줄이 있으면 같은 시험을 새로 뽑지 않고,
         표의 줄은 판정과 함께 그대로 둔다. 다른 시험은 그대로 새 표본이 된다."""

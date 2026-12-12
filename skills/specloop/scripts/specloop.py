@@ -1995,6 +1995,10 @@ AUDIT_VERDICTS = ("맞음", "약함", "틀린 연결", "무의미")
 ASSERT_RE = re.compile(r"assert|expect|verify|should|\.to(Be|Equal|Have|Contain|Throw)|isEqualTo|isTrue|isFalse"
                        r"|isNull|isNotNull|hasSize|contains|then\(|must|require\(|check\(", re.I)
 TEST_START_RE = re.compile(r"@Test\b|^\s*(it|test|testWidgets|describe|scenario)\s*\(|^\s*def test_|^\s*(async\s+)?fun\s|^\s*@ParameterizedTest")
+# 같은 시험인지 가리는 데만 쓰는 시험 시작 줄(test_regions). TEST_START_RE 에 점이 붙은 꼴(`it.skip(`, `it.only(`, `it.each([…])(`, `test.describe(`,
+# `describe.each(…)(`, `it.each` 뒤 템플릿 문자열)과 Dart `group(`, `context(`, `suite(` 를 더한다. TEST_START_RE 는 단정을 읽는 범위(test_asserts)에도 쓰니 건드리지 않는다.
+# 못 알아보는 시험 줄은 앞 시험의 몸통이 되어 같은 Scenario ID 를 가진 앞 시험과 한 쌍으로 묶이고 표본에서 사라진다
+GROUP_START_RE = re.compile(TEST_START_RE.pattern + r"|^\s*(?:it|test|describe|context|group|suite|scenario|testWidgets)(?:\.\w+)*\s*[(`]")
 AUDIT_WINDOW = 60       # test_asserts 가 ID 줄부터 단정을 읽는 줄 수. 같은 시험으로 묶는 범위도 이 안이다(audit_groups)
 IMPORT_RE = re.compile(r"^\s*(import\b|from\s+\S+\s+import\b)")     # 줄머리 import 꼴은 단정 아님 (import { expect } … 등)
 # 접힌 import 의 첫 줄: `import {`(prettier 가 긴 import 를 접은 꼴, `const {` … `} = require(…)` 도), Python `from x import (`
@@ -2008,10 +2012,10 @@ LEAD_RE = re.compile(r"^\s*(//|#|/\*|\*|@)")
 
 
 def test_regions(lines: list[str]) -> list[int]:
-    """줄(0부터)마다 그 줄이 속한 시험의 시작 줄 번호(1부터). 시험 시작 줄(TEST_START_RE)부터 다음 시험 시작 앞까지가 한 시험이고,
+    """줄(0부터)마다 그 줄이 속한 시험의 시작 줄 번호(1부터). 시험 시작 줄(GROUP_START_RE)부터 다음 시험 시작 앞까지가 한 시험이고,
     시작 줄 바로 위에 이어 붙은 주석, 어노테이션 줄(LEAD_RE)은 아래 시험의 것이다(`// SCN-… 설명` 바로 아래가 시험 이름인 꼴).
     첫 시험 앞의 줄(파일 머리 주석 등)은 0 이다. 같은 시험인지 가리는 데만 쓴다(단정을 읽는 범위는 test_asserts 가 따로 정한다)."""
-    starts = [bool(TEST_START_RE.search(ln)) for ln in lines]
+    starts = [bool(GROUP_START_RE.search(ln)) for ln in lines]
     region, cur = [], 0
     for i, s in enumerate(starts):
         cur = i + 1 if s else cur
@@ -2022,6 +2026,21 @@ def test_regions(lines: list[str]) -> list[int]:
             region[j] = i + 1
             j -= 1
     return region
+
+
+def test_closed_between(lines: list[str], start: int, a: int, b: int) -> bool:
+    """줄 a 와 b(1부터, a < b) 사이에서 시험(시작 줄 start)이 이미 닫혔나. 닫는 괄호(`}`, `)`, `]`)로 시작하고 시험 시작 줄과 같거나 더 얕게
+    들여쓴 줄(`});`, `}`)이 있으면 닫힌 것이라 b 의 주석은 그 시험의 몸통이 아니다(시험이 끝난 뒤의 안내 주석). 닫는 괄호가 여는 괄호보다 많은 줄만
+    닫힘으로 본다: 시험 안에서 닫히는 더 깊은 블록과, 시험 시작 줄과 같은 들여쓰기로 이어지는 선언 줄(Dart 가 긴 이름 뒤에 두는 `) async {`,
+    Java `void lock() {`, Python `):`)은 닫힘이 아니다. 시험 이름을 몰라도 쓴다."""
+    ind = lambda s: len(s.expandtabs(4)) - len(s.expandtabs(4).lstrip())
+    base = ind(lines[start - 1])
+
+    def closes(s: str) -> bool:
+        s = s.strip()
+        return s[:1] in ("}", ")", "]") and not s.endswith(":") and sum(map(s.count, ")}]")) > sum(map(s.count, "({["))
+
+    return any(ind(lines[i]) <= base and closes(lines[i]) for i in range(a, b - 1))
 
 
 def test_asserts(prof: Profile, loc: str, limit: int = AUDIT_WINDOW) -> list[str]:
@@ -2081,25 +2100,28 @@ def audit_groups(prof: Profile, pairs: dict[tuple[str, str], dict]) -> dict[tupl
     """연결 쌍을 표본의 한 쌍으로 묶는다(제보 29). 연결(link_tests)은 ID 가 든 줄마다 하나라 같은 시험의 설명 주석과 시험 이름,
     시험 이름과 본문 주석이 따로 연결이 된다. 같은 Scenario, 같은 파일, 같은 시험(test_regions)의 연결을 한 쌍으로 센다.
     연결과 tc, check 의 판정은 줄 단위 그대로다. 대표는 시험 안(시작 줄부터)의 첫 ID 줄이라 그 줄부터 단정을 읽으면 시험 전체가 읽히고,
-    시험 위 주석에만 ID 가 있으면 그 줄이다. 묶는 것은 시험 시작 줄을 알아본 시험 안이고 단정을 읽는 범위(AUDIT_WINDOW) 안일 때만이다:
-    첫 시험 앞(파일 머리 주석)과 시험 시작 줄을 못 알아보는 언어, 시험에서 멀리 떨어진 주석(파일 끝 안내 등)은 줄마다 따로 둔다(옛 동작 그대로).
+    시험 위 주석에만 ID 가 있으면 그 줄이다. 묶는 것은 시험 시작 줄을 알아본 시험 안이고 단정을 읽는 범위(AUDIT_WINDOW) 안이며 두 줄 사이에서
+    시험이 닫히지 않았을 때(test_closed_between)만이다: 첫 시험 앞(파일 머리 주석)과 시험 시작 줄을 못 알아보는 언어, 시험에서 멀리 떨어졌거나
+    시험이 닫힌 뒤의 주석(파일 끝 안내 등)은 줄마다 따로 둔다(옛 동작 그대로).
     반환: (Scenario, 대표 file:line) → 묶인 file:line 들(줄 번호순)."""
     num = lambda loc: int(loc.rpartition(":")[2])
-    regions: dict[str, list[int]] = {}
+    files: dict[str, tuple[list[str], list[int]]] = {}
     by: dict[tuple, list[str]] = {}
     for sid, loc in pairs:
         f = loc.rpartition(":")[0]
-        if f not in regions:
-            regions[f] = test_regions((read_text(prof.root / f) or "").split("\n"))
-        reg = regions[f]
+        if f not in files:
+            lines = (read_text(prof.root / f) or "").split("\n")
+            files[f] = (lines, test_regions(lines))
+        reg = files[f][1]
         start = reg[num(loc) - 1] if 0 < num(loc) <= len(reg) and reg[num(loc) - 1] > 0 else loc     # 시험을 못 알아본 줄은 묶지 않는다
         by.setdefault((sid, f, start), []).append(loc)
     groups = {}
-    for (sid, _, start), locs in by.items():
+    for (sid, f, start), locs in by.items():
         locs.sort(key=num)
         parts = [[locs[0]]]
         for l in locs[1:]:
-            if num(l) - num(parts[-1][0]) < AUDIT_WINDOW:
+            if num(l) - num(parts[-1][0]) < AUDIT_WINDOW and not (
+                    isinstance(start, int) and test_closed_between(files[f][0], start, num(parts[-1][-1]), num(l))):
                 parts[-1].append(l)
             else:
                 parts.append([l])

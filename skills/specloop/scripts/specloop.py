@@ -1185,8 +1185,10 @@ def tc_doc_notes(rows: list[dict]) -> list[str]:
             for r in rows if (r.get("tc") or {}).get("copied")]
 
 
-def feature_skeleton(cid: str, sid: str, scn: dict, spec_path: str, screenless: bool = False) -> str:
-    """screenless: 화면 칸이 명시적 부정값인 수동 Scenario(채점 스크립트, 명령줄 도구). 조작과 확인 안내를 시험자가 하는 일로."""
+def feature_skeleton(cid: str, sid: str, scn: dict, spec_path: str, screenless: bool = False,
+                     given: list[str] | None = None) -> str:
+    """screenless: 화면 칸이 명시적 부정값인 수동 Scenario(채점 스크립트, 명령줄 도구). 조작과 확인 안내를 시험자가 하는 일로.
+    given: 공통 준비 문장(--given). 있으면 Given 빈칸 대신 Given, And 줄로 넣는다."""
     parts = spec_parts(scn["body"])
     out = ["# specloop TC 문서 — 스펙 Scenario 에서 나왔다. 스펙이 정본이다.",
            f"# 스펙: {spec_path}",
@@ -1203,7 +1205,10 @@ def feature_skeleton(cid: str, sid: str, scn: dict, spec_path: str, screenless: 
     whens = [t for k, t in parts if k == "WHEN"]
     thens = [t for k, t in parts if k == "THEN"]
     # When, Then 은 스펙 문장을 초안으로 넣는다(그대로 두면 검사가 「스펙 문장 그대로」 주의). 준비는 스펙 밖 몫이라 빈칸
-    out += ["    Given (준비할 상태와 데이터 — 계정·값을 따옴표로 구체적으로)"]
+    if given:
+        out += [f"    {'Given' if i == 0 else 'And'} {g}" for i, g in enumerate(given)]
+    else:
+        out += ["    Given (준비할 상태와 데이터 — 계정·값을 따옴표로 구체적으로)"]
     if whens:
         out += [f"    # When 초안은 스펙 문장이다. 사람이 따라 할 단계로 고쳐 쓴다 {when}"]
         out += [f"    {'When' if i == 0 else 'And'} {t}" for i, t in enumerate(whens)]
@@ -1214,6 +1219,31 @@ def feature_skeleton(cid: str, sid: str, scn: dict, spec_path: str, screenless: 
     for i, t in enumerate(thens or [then], 1):
         out += [f"    # 근거: THEN {i}", f"    {'Then' if i == 1 else 'And'} {t}"]
     return "\n".join(out) + "\n"
+
+
+def fill_given(text: str, given: list[str]) -> str:
+    """TC 문서에서 Given 이 괄호 빈칸 그대로인 줄 하나(맨 앞)를 공통 준비 문장(Given, And 줄)으로 바꾼다(--scaffold --given).
+
+    빈칸은 parse_feature 의 「빈칸이 남았다」와 같은 뜻이다(단계 본문이 괄호 하나로 통째로 감싸인 Given).
+    사람이 채운 Given, 따옴표 세 개 안의 줄, 그 밖의 줄(지문, When, Then, 주석)은 바이트 그대로 두고,
+    바꾸는 줄은 그 줄의 들여쓰기와 끝 문자(LF, CRLF)를 따른다. 채울 빈칸이 없으면 text 를 그대로 돌려준다.
+    """
+    lines = re.findall(r"[^\n]*\n|[^\n]+", text)          # 줄 끝 문자를 붙여 나눈다(parse_feature 와 같이 \n 이 줄 끝)
+    in_doc = False
+    for i, ln in enumerate(lines):
+        body = ln.rstrip("\r\n")
+        s = body.strip()
+        if s.startswith('"""') or s.startswith("```"):
+            in_doc = not in_doc
+            continue
+        m = STEP_RE.match(s)
+        if in_doc or not m or m[1] != "Given" or not re.fullmatch(r"\(.*\)", m[2].strip()):
+            continue
+        eol = ln[len(body):]
+        indent = body[:len(body) - len(body.lstrip())]
+        lines[i] = (eol or "\n").join(f"{indent}{'Given' if k == 0 else 'And'} {g}" for k, g in enumerate(given)) + eol
+        return "".join(lines)
+    return text
 
 
 def spec_copy(steps: list[dict], scn: dict | None) -> bool:
@@ -1883,29 +1913,46 @@ def tc_docs(prof: Profile, cid: str, d: Path, a) -> None:
     scns = {s["id"]: s for s in change_scenarios(prof, d) if s["id"]}
     rows, _, _ = tc_matrix(prof, cid, [])
     if a.scaffold:
-        made = 0
+        given = a.given or []             # cmd_tc 가 다듬고 검사했다(줄마다 하나, 빈 줄이나 괄호 빈칸 꼴이 아니다)
+        # 대상 문서를 모두 읽고 바꿀 내용을 다 만든 뒤에 쓴다: 만들다 멈춰도 일부 문서만 바뀐 채 남지 않는다
+        plan: list[tuple[Path, str, list[tuple]]] = []        # (경로, 새 글, 쓴 뒤 보일 안내 [(함수, 인자…)])
+        filled = skipped = 0
         for r in rows:
             p = feature_path(d, r["id"])
             if r.get("need_tc") and not p.exists() and r["id"] in scns:
                 s = scns[r["id"]]
-                p.parent.mkdir(parents=True, exist_ok=True)
-                write_utf8(p, feature_skeleton(cid, r["id"], s, rel(prof, s["file"]),
-                                               screenless=r["kind"] == "수동" and r.get("screenless", False)))
-                print(f"  뼈대: {rel(prof, p)}")
-                made += 1
+                new = feature_skeleton(cid, r["id"], s, rel(prof, s["file"]),
+                                       screenless=r["kind"] == "수동" and r.get("screenless", False), given=given)
+                plan.append((p, new, [(print, f"  뼈대: {rel(prof, p)}")]))
+                filled += bool(given)
                 continue
             # 이미 있는 TC 문서: 「# 스펙」 주석(스펙 사본)만 지금 스펙으로. 단계, 지문은 그대로라 낡음 점검은 남는다
             if p.exists() and r["id"] in scns:
                 text = read_text(p) or ""
-                new = refresh_spec_notes(text, scns[r["id"]])
-                if new != text:
-                    write_utf8(p, new)
+                refreshed = refresh_spec_notes(text, scns[r["id"]])
+                new = fill_given(refreshed, given) if given else refreshed       # --given: Given 이 빈칸 그대로인 문서만
+                say: list[tuple] = []
+                if refreshed != text:
                     # 지문이 지금 스펙과 같으면 옛 문장만 고친 것이라 stamp 가 필요 없다. 지문 값만 본다(뼈대의 빈칸 등 형식 오류가 있으면 tc 상태가 낡음이 아니라 형식 오류로 나온다)
                     current = (r.get("tc") or {}).get("stamp") == scn_hash(scns[r["id"]])
-                    report_spec_note_change(prof, p, text, new,
-                                            "단계, 지문은 그대로(지문이 지금 스펙이라 stamp 필요 없음)" if current
-                                            else f"단계, 지문은 그대로. 단계를 다시 맞춘 뒤 tc --stamp {r['id']}")
-                    made += 1
+                    say.append((report_spec_note_change, prof, p, text, refreshed,
+                                "단계, 지문은 그대로(지문이 지금 스펙이라 stamp 필요 없음)" if current
+                                else f"단계, 지문은 그대로. 단계를 다시 맞춘 뒤 tc --stamp {r['id']}"))
+                if new != refreshed:
+                    say.append((print, f"  준비 채움: {rel(prof, p)}"))
+                    filled += 1
+                elif given:
+                    skipped += 1
+                if new != text:
+                    plan.append((p, new, say))
+        for p, new, say in plan:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            write_utf8(p, new)
+            for fn, *args in say:
+                fn(*args)
+        made = len(plan)
+        if given:
+            print(f"  공통 준비(Given): 채움 {filled}개, 건너뜀 {skipped}개(Given 이 이미 채워짐)")
         if not made:
             stale = [r["id"] for r in rows if (r.get("tc") or {}).get("state") == "낡음"]
             if stale:     # 낡음 메시지가 시킨 대로 했는데 「문서가 없는 것」 말을 듣지 않게
@@ -1950,6 +1997,15 @@ def result_note(prof: Profile, count: dict) -> str:
 
 
 def cmd_tc(prof: Profile, a) -> int:
+    if a.given:
+        if not a.scaffold:
+            raise UsageError('--given 은 --scaffold 와 같이 쓴다 (tc --change <id> --scaffold --given "<줄>")')
+        a.given = [g.strip() for g in a.given]
+        for g in a.given:
+            if not g or re.search(r"[\r\n]", g):
+                raise UsageError("--given 은 비지 않은 한 줄이어야 한다 (준비가 여러 줄이면 --given 을 여러 번)")
+            if re.fullmatch(r"\(.*\)", g):
+                raise UsageError(f"--given 이 괄호로 통째로 감싼 줄이라 「빈칸이 남았다」로 읽힌다: {g}")
     cids = [resolve_change(prof, a.change)] if a.change else [d.name for d in active_loops(prof)]
     cids = [c for c in cids if c]
     if not cids:
@@ -3033,6 +3089,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--only-results", action="store_true", help="--results 만 읽는다 (기본: 프로필 results 에 더함)")
     p.add_argument("--write", action="store_true")
     p.add_argument("--scaffold", action="store_true", help="TC 문서(tc/<ID>.feature)가 필요한데 없는 Scenario 에 뼈대. 이미 있는 TC 문서는 「# 스펙」 주석만 지금 스펙으로")
+    p.add_argument("--given", action="append", metavar="줄",
+                   help="--scaffold 와 같이: 문서마다 같은 준비(계정, 시작 화면) 문장. 새 뼈대의 Given 과, 이미 있는 TC 문서 중 Given 이 괄호 빈칸 그대로인 것을 "
+                        "이 문장으로 채운다(여러 번 주면 Given, And 줄). 사람이 채운 Given, 지문, When, Then, 주석은 안 건드린다. 채운 문서와 건너뛴 문서 수를 보인다")
     p.add_argument("--stamp", nargs="+", metavar="ID",
                    help="단계를 다시 맞춘 TC 문서에 지금 스펙 지문을 찍는다. ID 는 여러 개를 공백으로 이어 준다"
                         "(ID 없이 전부 찍는 옵션은 없다: 도구는 사람이 단계를 다시 맞췄는지 볼 수 없어 옵션이 점검을 지키지 못한다."

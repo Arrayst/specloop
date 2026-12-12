@@ -61,9 +61,9 @@ specloop.py hook <change-id> <단계|before:단계|after:단계> [--run [--yes] 
 specloop.py hotfix <change-id> [--days N]   핫픽스 등록(사후 정리 기한)
 specloop.py grade [--base REF] [파일…]      바뀐 파일을 결정 등급으로 분류
 specloop.py asm [--change ID]               코드 속 TODO(ASM) ↔ loop.md 가정 표 대조
-specloop.py tc [--change ID] [--results GLOB…] [--write] [--scaffold] [--stamp ID…] [--audit [N] [--seed S]]
+specloop.py tc [--change ID] [--results GLOB…] [--write] [--scaffold [--given 줄…]] [--stamp ID…] [--audit [N] [--seed S]]
                                             Scenario ↔ TC 문서 ↔ 테스트 ↔ 결과 표, tc.md 생성
-                                            --scaffold TC 문서 뼈대(있는 문서는 「# 스펙」 주석만 갱신) · --stamp 다시 맞춘 TC 문서에 스펙 지문(ID 여러 개 가능, 한 줄 예시는 core.md 「지문」)
+                                            --scaffold TC 문서 뼈대(있는 문서는 「# 스펙」 주석만 갱신) · --given 문서마다 같은 준비를 새 뼈대와 Given 이 빈칸인 문서에 한 번에(--scaffold 와 같이, 줄을 여러 번 주면 Given, And, 사람이 채운 Given 은 그대로) · --stamp 다시 맞춘 TC 문서에 스펙 지문(ID 여러 개 가능, 한 줄 예시는 core.md 「지문」)
                                             --audit [N] 표본 N쌍(기본 10)을 호출마다 더한다. 집계만 볼 때는 tc 만, 새 표본 없이 표만 정리는 --audit 0
 specloop.py check [--base REF] [--change ID] [--results GLOB…] [--stage build|merge]
                                             CI 관문 3개(아카이브 누락 · 스펙 없는 동작 변경 · 시나리오 실행)

@@ -764,6 +764,181 @@ class ScreenlessManualTcDocTest(unittest.TestCase):
         self.assertNotIn("TC 문서", out)
 
 
+class SharedGivenTcDocTest(unittest.TestCase):
+    """제보 32: Scenario 가 많은 change 에서 같은 준비(Given)를 문서마다 손으로 채워야 하던 것.
+
+    `tc --scaffold --given "<줄>"` 이 새 뼈대와, 이미 있는 TC 문서 중 Given 이 괄호 빈칸 그대로인 것에 공통 준비를 한 번에 넣는다.
+    사람이 이미 채운 Given, 지문, When, Then, 주석은 건드리지 않고, `--given` 없이 부르면 전과 같다.
+    """
+
+    CID = "add-login-lock"
+    IDS = ("SCN-AUTH-0001", "SCN-AUTH-0002")
+    COMMON = '계정 "kid01" 로 로그인한 홈 화면이다'
+    BLANK_RE = r"^\s*Given \(.*\)$"
+
+    def setUp(self):
+        self.r = Repo()
+        self.r.change()
+        for sid in self.IDS:
+            self.r.scenario_row(f"| {sid} | server | 수동 | 예 | |")
+
+    def tearDown(self):
+        self.r.close()
+
+    def feat(self, sid: str) -> str:
+        return f"openspec/changes/{self.CID}/tc/{sid}.feature"
+
+    def scaffold(self, *given: str) -> subprocess.CompletedProcess:
+        args = ["tc", "--change", self.CID, "--scaffold"]
+        for g in given:
+            args += ["--given", g]
+        return self.r.run(*args)
+
+    def prep_lines(self, sid: str) -> list[str]:
+        """Given 줄부터 다음 주석, When 앞까지(준비 단계)."""
+        out: list[str] = []
+        on = False
+        for l in (s.strip() for s in self.r.read(self.feat(sid)).split("\n")):
+            if l.startswith("Given"):
+                on = True
+            elif l.startswith("#") or l.startswith("When"):
+                on = False
+            if on:
+                out.append(l)
+        return out
+
+    def given_line(self, sid: str) -> str:
+        return next(l for l in self.r.read(self.feat(sid)).split("\n") if l.strip().startswith("Given"))
+
+    def test_given_fills_every_new_skeleton(self):
+        """뼈대를 새로 만들 때 공통 준비가 Given 으로 들어가 「빈칸이 남았다」 주의가 문서마다 나지 않는다."""
+        res = self.scaffold(self.COMMON)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        for sid in self.IDS:
+            self.assertEqual(self.prep_lines(sid), [f"Given {self.COMMON}"])
+            self.assertIn("뼈대: " + self.feat(sid), res.stdout)
+        self.assertIn("공통 준비(Given): 채움 2개, 건너뜀 0개", res.stdout)
+        out = self.r.run("tc", "--change", self.CID).stdout
+        self.assertNotIn("빈칸이 남았다", out)
+        self.assertNotIn("  TC 문서: ", out)                # 형식 오류, 막힘 없이 통과(When, Then 이 스펙 문장 그대로라는 주의만)
+
+    def test_given_fills_only_the_blank_given_of_existing_docs(self):
+        """이미 있는 문서는 Given 줄만 바뀐다. 지문, When, Then, 주석 줄은 바이트 그대로다."""
+        self.scaffold()
+        before = {sid: self.r.read(self.feat(sid)) for sid in self.IDS}
+        for sid in self.IDS:
+            self.assertRegex(self.given_line(sid), self.BLANK_RE)
+        res = self.scaffold(self.COMMON)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        for sid in self.IDS:
+            old_line = next(l for l in before[sid].split("\n") if l.strip().startswith("Given"))
+            self.assertEqual(self.r.read(self.feat(sid)), before[sid].replace(old_line, f"    Given {self.COMMON}"))
+            self.assertIn("준비 채움: " + self.feat(sid), res.stdout)
+        self.assertIn("공통 준비(Given): 채움 2개, 건너뜀 0개", res.stdout)
+        self.assertNotIn("뼈대: ", res.stdout)
+        self.assertNotIn("빈칸이 남았다", self.r.run("tc", "--change", self.CID).stdout)
+
+    def test_given_leaves_a_human_filled_given_alone(self):
+        self.scaffold()
+        first, second = self.IDS
+        hand = self.r.read(self.feat(first)).replace(self.given_line(first), '    Given 잠기지 않은 계정 "lock01"이 있다')
+        self.r.write(self.feat(first), hand)
+        res = self.scaffold(self.COMMON)
+        self.assertEqual(self.r.read(self.feat(first)), hand)                  # 사람이 채운 것은 그대로
+        self.assertEqual(self.prep_lines(second), [f"Given {self.COMMON}"])    # 빈칸이던 것만 채움
+        self.assertIn("공통 준비(Given): 채움 1개, 건너뜀 1개", res.stdout)
+        self.assertNotIn("준비 채움: " + self.feat(first), res.stdout)
+
+    def test_given_twice_changes_nothing_the_second_time(self):
+        self.scaffold(self.COMMON)
+        before = {sid: self.r.read(self.feat(sid)) for sid in self.IDS}
+        res = self.scaffold("다른 준비")
+        self.assertEqual({sid: self.r.read(self.feat(sid)) for sid in self.IDS}, before)
+        self.assertIn("공통 준비(Given): 채움 0개, 건너뜀 2개", res.stdout)
+
+    def test_several_given_lines_become_given_then_and(self):
+        self.scaffold("계정 a", "시작 화면은 홈")                                # 새 뼈대
+        for sid in self.IDS:
+            self.assertEqual(self.prep_lines(sid), ["Given 계정 a", "And 시작 화면은 홈"])
+        r2 = Repo()
+        try:
+            r2.change()
+            r2.scenario_row("| SCN-AUTH-0001 | server | 수동 | 예 | |")
+            r2.run("tc", "--change", self.CID, "--scaffold")                    # 빈칸 뼈대에 나중에
+            r2.run("tc", "--change", self.CID, "--scaffold", "--given", "계정 a", "--given", "시작 화면은 홈")
+            lines = [l.strip() for l in r2.read(self.feat("SCN-AUTH-0001")).split("\n")]
+            i = lines.index("Given 계정 a")
+            self.assertEqual(lines[i + 1], "And 시작 화면은 홈")
+        finally:
+            r2.close()
+
+    def test_without_given_everything_is_as_before(self):
+        res = self.scaffold()
+        self.assertNotIn("공통 준비", res.stdout)
+        for sid in self.IDS:
+            self.assertRegex(self.given_line(sid), self.BLANK_RE)
+        out = self.r.run("tc", "--change", self.CID).stdout
+        self.assertEqual(out.count("빈칸이 남았다"), 2)
+        again = self.scaffold().stdout
+        self.assertNotIn("공통 준비", again)
+        self.assertIn("뼈대를 만들 Scenario 없음", again)
+
+    def test_given_keeps_crlf_documents_crlf(self):
+        self.scaffold()
+        sid = self.IDS[0]
+        crlf = self.r.read(self.feat(sid)).replace("\n", "\r\n")
+        self.r.write(self.feat(sid), crlf)
+        self.scaffold("계정 a", "시작 화면은 홈")
+        text = self.r.read(self.feat(sid))
+        self.assertIn("    Given 계정 a\r\n    And 시작 화면은 홈\r\n", text)
+        self.assertNotRegex(text, r"(?<!\r)\n")
+
+    def test_given_ignores_given_looking_lines_inside_a_docstring(self):
+        self.scaffold()
+        sid = self.IDS[0]
+        text = self.r.read(self.feat(sid))
+        blank = self.given_line(sid)
+        text = text.replace(blank, '    """\n    Given (예시 문장)\n    """\n' + blank, 1)     # 가짜 Given 이 진짜 빈칸 앞에 온다
+        self.r.write(self.feat(sid), text)
+        self.scaffold(self.COMMON)
+        self.assertEqual(self.r.read(self.feat(sid)), text.replace(blank, f"    Given {self.COMMON}"))   # 따옴표 세 개 안은 그대로
+
+    def test_given_needs_scaffold_and_writes_nothing(self):
+        res = self.r.run("tc", "--change", self.CID, "--given", self.COMMON)
+        self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+        self.assertIn("--scaffold", res.stderr)
+        self.assertFalse((self.r.root / f"openspec/changes/{self.CID}/tc").exists())
+
+    def test_unusable_given_is_refused_before_anything_is_written(self):
+        for bad in ("", "   ", "(계정)", "줄1\n줄2"):
+            with self.subTest(bad=bad):
+                res = self.scaffold(bad)
+                self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+                self.assertFalse((self.r.root / f"openspec/changes/{self.CID}/tc").exists())
+
+    def test_scaffold_writes_no_document_when_a_later_one_cannot_be_built(self):
+        """대상을 모두 읽고 바꿀 내용을 다 만든 뒤에 쓴다: 둘째 문서를 만들다 멈춰도 첫째 문서만 반쯤 남지 않는다."""
+        from unittest import mock
+        real, calls = specloop.feature_skeleton, []
+
+        def flaky(*a, **kw):
+            calls.append(1)
+            if len(calls) == 2:
+                raise RuntimeError("둘째 문서를 만들다 멈춤")
+            return real(*a, **kw)
+
+        cwd = os.getcwd()
+        os.chdir(self.r.root)
+        try:
+            with mock.patch.object(specloop, "feature_skeleton", flaky), \
+                    mock.patch("sys.stdout"), self.assertRaises(RuntimeError):
+                specloop.main(["tc", "--change", self.CID, "--scaffold"])
+        finally:
+            os.chdir(cwd)
+        self.assertEqual(len(calls), 2)
+        self.assertFalse((self.r.root / f"openspec/changes/{self.CID}/tc").exists())
+
+
 class HookStageTest(unittest.TestCase):
     def setUp(self):
         self.r = Repo()

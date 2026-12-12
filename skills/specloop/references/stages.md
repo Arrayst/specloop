@@ -47,7 +47,7 @@
 ## 2. build — 구현 + TC 구축
 
 1. `tasks.md` 순서대로 구현. 표면별로 프로필 `build`·`test` 명령 사용. 끝낸 task는 `- [x]`로.
-2. **TC 문서:** `tc --change <id> --scaffold` → 화면·수동 Scenario마다 `tc/<ID>.feature` 뼈대(When, Then 은 스펙 문장 초안, Given 은 빈칸). 스펙 문장을 준비·조작·확인 단계로 구체화한다([core.md](core.md) 「TC 문서」). 스펙에 없는 기대값이 필요하면 `# 근거: 정책 필요`로 두고 review 질문으로.
+2. **TC 문서:** `tc --change <id> --scaffold` → 화면·수동 Scenario마다 `tc/<ID>.feature` 뼈대(When, Then 은 스펙 문장 초안, Given 은 빈칸. 문서마다 같은 준비면 `--given "<줄>"` 로 Given 빈칸을 한 번에 채운다, core.md 「TC 문서」 만들기). 스펙 문장을 준비·조작·확인 단계로 구체화한다([core.md](core.md) 「TC 문서」). 스펙에 없는 기대값이 필요하면 `# 근거: 정책 필요`로 두고 review 질문으로.
 3. **TC 구축:** `tc --change <id>`로 테스트 없는 Scenario와 그 WHEN/THEN을 본다. Scenario마다 테스트를 쓰고 이름이나 주석에 ID를 적는다. TC 문서가 있으면 그 단계를 따라 쓴다.
    - JUnit `@DisplayName("SCN-AUTH-0003 로그인 5회 실패 시 잠금")`, vitest `it('SCN-AUTH-0003 로그인 5회 실패 시 잠금', …)`, pytest `def test_scn_auth_0003…` + docstring에 ID
    - 시험이 스펙 집과 다른 저장소에 있으면 `tests` glob 이 그 저장소를 못 본다. 그 저장소에 멀티레포 프로필을 두거나 JUnit 결과만 `.specloop/results/` 로 가져온다([profile.md](profile.md) 「시험이 다른 저장소에 있을 때」).

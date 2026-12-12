@@ -404,6 +404,59 @@ class TcDocTest(unittest.TestCase):
         self.r.run("tc", "--change", "add-login-lock", "--stamp", "SCN-AUTH-0001")
         self.assertEqual(self.stage_check().returncode, 0)
 
+    def spec_notes(self) -> list[str]:
+        return [l.strip() for l in self.r.read(self.feat).split("\n") if l.strip().startswith("# 스펙 ")]
+
+    def stale_doc(self) -> None:
+        """다시 맞춰 지문을 찍은 TC 문서가 있고, 그 뒤 스펙 WHEN 문장이 바뀐 상태."""
+        self.r.write(self.feat, FEATURE.format(stamp="@spec-00000000"))
+        self.r.run("tc", "--change", "add-login-lock", "--stamp", "SCN-AUTH-0001")
+        d = "openspec/changes/add-login-lock/specs/auth/spec.md"
+        self.r.write(d, self.r.read(d).replace("a user fails login 5 times", "a user fails login 3 times"))
+
+    def test_scaffold_refreshes_spec_notes_but_keeps_steps_and_stale_check(self):
+        """스펙 문장이 바뀌면 --scaffold 가 「# 스펙」 주석(스펙 사본)만 새 문장으로. 단계와 지문은 그대로라 낡음 점검은 남는다."""
+        self.stale_doc()
+        before = [l for l in self.r.read(self.feat).split("\n") if not l.strip().startswith("# 스펙 ")]
+        res = self.r.run("tc", "--change", "add-login-lock", "--scaffold")
+        self.assertIn("스펙 주석: " + self.feat, res.stdout)
+        self.assertIn("전: a user fails login 5 times", res.stdout)
+        self.assertIn("지금: a user fails login 3 times", res.stdout)
+        self.assertEqual(self.spec_notes(), ["# 스펙 WHEN: a user fails login 3 times",
+                                             "# 스펙 THEN: the account is locked"])
+        after = [l for l in self.r.read(self.feat).split("\n") if not l.strip().startswith("# 스펙 ")]
+        self.assertEqual(after, before)                          # 단계, 태그, 지문은 그대로
+        res = self.stage_check()
+        self.assertEqual(res.returncode, 1)                      # 사람이 단계를 다시 맞췄다는 표시(stamp)는 아직
+        self.assertIn("SCN-AUTH-0001 스펙 Scenario 가 바뀌었다", res.stdout)
+        self.r.run("tc", "--change", "add-login-lock", "--stamp", "SCN-AUTH-0001")
+        self.assertEqual(self.stage_check().returncode, 0)
+
+    def test_scaffold_leaves_current_notes_and_docs_without_notes(self):
+        self.r.run("tc", "--change", "add-login-lock", "--scaffold")
+        text = self.r.read(self.feat)
+        out = self.r.run("tc", "--change", "add-login-lock", "--scaffold").stdout
+        self.assertNotIn("스펙 주석:", out)
+        self.assertEqual(self.r.read(self.feat), text)
+        bare = FEATURE.format(stamp="@spec-00000000").replace("    # 스펙 WHEN: a user fails login 5 times\n", "")
+        self.r.write(self.feat, bare)                            # 주석 줄이 없는 문서에는 새로 넣지 않는다
+        self.r.run("tc", "--change", "add-login-lock", "--scaffold")
+        self.assertEqual(self.r.read(self.feat), bare)
+
+    def test_stamp_also_refreshes_spec_notes(self):
+        """지문을 찍으면 주석도 지금 스펙으로. 지문은 새것인데 주석만 옛 문장으로 남지 않게."""
+        self.stale_doc()
+        self.r.run("tc", "--change", "add-login-lock", "--stamp", "SCN-AUTH-0001")
+        self.assertIn("# 스펙 WHEN: a user fails login 3 times", self.spec_notes())
+        self.assertNotIn("# 스펙 WHEN: a user fails login 5 times", self.spec_notes())
+        self.assertEqual(self.stage_check().returncode, 0)
+
+    def test_stale_message_points_to_scaffold_then_stamp(self):
+        self.stale_doc()
+        out = self.stage_check().stdout
+        self.assertIn("--scaffold 로 「# 스펙」 주석을 새 문장으로", out)
+        self.assertIn("tc --stamp SCN-AUTH-0001", out)
+
     def test_doc_cannot_go_beyond_spec(self):
         bad = FEATURE.format(stamp="").replace("# 근거: 화면", "# 근거: 정책 필요").replace("# 근거: THEN 1\n", "")
         self.r.write(self.feat, bad)

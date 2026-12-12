@@ -1171,7 +1171,8 @@ def tc_doc_gaps(rows: list[dict]) -> tuple[list[str], list[str]]:
         if tc["state"] == "형식 오류":
             errs += [f"{r['id']} TC 문서 {e}" for e in tc["errors"][:5]]
         elif tc["state"] == "낡음":
-            errs.append(f"{r['id']} 스펙 Scenario 가 바뀌었다 — TC 문서 단계를 다시 맞추고 tc --stamp {r['id']}")
+            errs.append(f"{r['id']} 스펙 Scenario 가 바뀌었다 — tc --change <id> --scaffold 로 「# 스펙」 주석을 새 문장으로"
+                        f" 바꾸고(단계, 지문은 그대로) 단계를 다시 맞춘 뒤 tc --stamp {r['id']}")
         elif tc["state"] == "막힘":
             waits.append(f"{r['id']} TC 문서 막힘: {tc['blocked']}")
     return errs, waits
@@ -1189,7 +1190,8 @@ def feature_skeleton(cid: str, sid: str, scn: dict, spec_path: str, screenless: 
     parts = spec_parts(scn["body"])
     out = ["# specloop TC 문서 — 스펙 Scenario 에서 나왔다. 스펙이 정본이다.",
            f"# 스펙: {spec_path}",
-           "# 스펙이 바뀌면 단계를 다시 맞추고 tc --stamp. 쓰는 법: references/core.md 「TC 문서」",
+           "# 스펙이 바뀌면 tc --scaffold 로 아래 「# 스펙」 줄을 새로 받고 단계를 다시 맞춘 뒤 tc --stamp."
+           " 쓰는 법: references/core.md 「TC 문서」",
            f"@{sid} @spec-{scn_hash(scn)}",
            f"Feature: {cid}", "",
            f"  Scenario: {scn['title']}"]
@@ -1223,6 +1225,27 @@ def spec_copy(steps: list[dict], scn: dict | None) -> bool:
     spec = {"조작": {norm(t) for k, t in parts if k == "WHEN"}, "확인": {norm(t) for k, t in parts if k == "THEN"}}
     act = [s for s in steps if s["kind"] in spec]
     return bool(act) and all(norm(s["text"]) in spec[s["kind"]] for s in act)
+
+
+SPEC_NOTE_RE = re.compile(r"^\s*#\s*스펙 (?:GIVEN|WHEN|THEN)\s*[:：]")
+
+
+def refresh_spec_notes(text: str, scn: dict) -> str:
+    """TC 문서의 「# 스펙 WHEN/THEN」 주석(뼈대가 넣은 스펙 사본)만 지금 스펙 문장으로 바꾼다.
+
+    단계, 태그, 지문은 건드리지 않는다(사람이 단계를 다시 맞췄다는 표시는 tc --stamp 몫).
+    주석 줄이 하나도 없는 문서는 그대로 둔다. 주석 묶음은 첫 주석 줄 자리에 다시 쓴다.
+    """
+    eol = "\r\n" if "\r\n" in text else "\n"
+    lines = text.split(eol)
+    idx = [i for i, l in enumerate(lines) if SPEC_NOTE_RE.match(l)]
+    if not idx:
+        return text
+    ind = re.match(r"\s*", lines[idx[0]])[0]
+    new = [f"{ind}# 스펙 {k}: {t}" for k, t in spec_parts(scn["body"])]
+    drop = set(idx)
+    rest = [l for i, l in enumerate(lines) if i not in drop]
+    return eol.join(rest[:idx[0]] + new + rest[idx[0]:])
 
 
 def stamp_feature(text: str, h: str) -> str:
@@ -1763,7 +1786,8 @@ def cmd_asm(prof: Profile, a) -> int:
 
 
 def tc_docs(prof: Profile, cid: str, d: Path, a) -> None:
-    """--scaffold: TC 문서가 필요한데 없는 Scenario 에 뼈대. --stamp: 단계를 다시 맞춘 TC 문서에 지금 스펙 지문."""
+    """--scaffold: TC 문서가 필요한데 없는 Scenario 에 뼈대, 이미 있는 TC 문서는 「# 스펙」 주석만 지금 스펙으로.
+    --stamp: 단계를 다시 맞춘 TC 문서에 지금 스펙 지문(주석도 지금 스펙으로)."""
     scns = {s["id"]: s for s in change_scenarios(prof, d) if s["id"]}
     rows, _, _ = tc_matrix(prof, cid, [])
     if a.scaffold:
@@ -1777,18 +1801,35 @@ def tc_docs(prof: Profile, cid: str, d: Path, a) -> None:
                                                screenless=r["kind"] == "수동" and r.get("screenless", False)))
                 print(f"  뼈대: {rel(prof, p)}")
                 made += 1
+                continue
+            # 이미 있는 TC 문서: 「# 스펙」 주석(스펙 사본)만 지금 스펙으로. 단계, 지문은 그대로라 낡음 점검은 남는다
+            if p.exists() and r["id"] in scns:
+                text = read_text(p) or ""
+                new = refresh_spec_notes(text, scns[r["id"]])
+                if new != text:
+                    write_utf8(p, new)
+                    old_n = [l.strip() for l in text.splitlines() if SPEC_NOTE_RE.match(l)]
+                    new_n = [l.strip() for l in new.splitlines() if SPEC_NOTE_RE.match(l)]
+                    print(f"  스펙 주석: {rel(prof, p)} (단계, 지문은 그대로. 단계를 다시 맞춘 뒤 tc --stamp {r['id']})")
+                    for l in old_n:
+                        if l not in new_n:
+                            print(f"      전: {re.split(r'[:：]', l, maxsplit=1)[1].strip()}")
+                    for l in new_n:
+                        if l not in old_n:
+                            print(f"      지금: {re.split(r'[:：]', l, maxsplit=1)[1].strip()}")
+                    made += 1
         if not made:
             print("  뼈대를 만들 Scenario 없음 (loop.md 「Scenario」 표 화면=예 또는 수동인데 TC 문서가 없는 것)")
     for sid in a.stamp or []:
         p = feature_path(d, sid)
         if sid not in scns or not p.exists():
             raise UsageError(f"{sid}: 이 change 의 Scenario 나 TC 문서가 없다")
-        text = read_text(p) or ""
         h = scn_hash(scns[sid])
-        res = parse_feature(stamp_feature(text, h), sid, scns[sid])
+        text = stamp_feature(refresh_spec_notes(read_text(p) or "", scns[sid]), h)
+        res = parse_feature(text, sid, scns[sid])
         if res["errors"]:
             raise UsageError(f"{sid}: 형식 오류가 있어 지문을 찍지 않는다 — " + " / ".join(res["errors"][:5]))
-        write_utf8(p, stamp_feature(text, h))
+        write_utf8(p, text)
         print(f"  지문: {rel(prof, p)} @spec-{h}")
 
 
@@ -2629,7 +2670,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("tc"); p.add_argument("--change"); p.add_argument("--results", nargs="*")
     p.add_argument("--only-results", action="store_true", help="--results 만 읽는다 (기본: 프로필 results 에 더함)")
     p.add_argument("--write", action="store_true")
-    p.add_argument("--scaffold", action="store_true", help="TC 문서(tc/<ID>.feature)가 필요한데 없는 Scenario 에 뼈대")
+    p.add_argument("--scaffold", action="store_true", help="TC 문서(tc/<ID>.feature)가 필요한데 없는 Scenario 에 뼈대. 이미 있는 TC 문서는 「# 스펙」 주석만 지금 스펙으로")
     p.add_argument("--stamp", nargs="+", metavar="ID", help="단계를 다시 맞춘 TC 문서에 지금 스펙 지문을 찍는다")
     p.add_argument("--audit", type=int, nargs="?", const=10, metavar="N",
                    help="연결된 (Scenario, 테스트) 쌍 N개(기본 10)를 뽑아 .specloop/tc-audit.md 에 판정 칸과 함께 적는다")

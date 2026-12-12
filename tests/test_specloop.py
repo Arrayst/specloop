@@ -770,6 +770,140 @@ class TcDocTest(unittest.TestCase):
         self.assertIn("실패: G3 SCN-AUTH-0001 TC 문서 막힘: 테스트 계정을 만들 API 가 없다", res.stdout)
 
 
+class SpecPathHeaderTcDocTest(unittest.TestCase):
+    """TC 문서 머리 주석 「# 스펙: <델타 경로>」(뼈대가 쓴다): 스펙 델타 파일을 다른 capability 폴더로 옮기면 --scaffold 가 새 경로로 맞춘다.
+
+    검사도 다른 명령도 이 줄을 읽지 않는 안내 줄이다. 그 줄만 바꾸고 지문, 단계, 그 밖 줄은 바이트 그대로 둔다.
+    """
+    CID = "add-login-lock"
+    BASE = f"openspec/changes/{CID}"
+    OLD = f"{BASE}/specs/auth/spec.md"
+    NEW = f"{BASE}/specs/account/spec.md"
+
+    def setUp(self):
+        self.r = Repo()
+        self.r.change(self.CID)
+        self.r.scenario_row("| SCN-AUTH-0001 | server | 자동 | 예 | |", self.CID)
+        self.r.scenario_row("| SCN-AUTH-0002 | server | 자동 | 예 | |", self.CID)
+        self.scaffold()                                       # TC 문서 둘, 머리 주석이 OLD 를 가리킨다
+
+    def tearDown(self):
+        self.r.close()
+
+    def feat(self, sid: str = "SCN-AUTH-0001") -> str:
+        return f"{self.BASE}/tc/{sid}.feature"
+
+    def scaffold(self) -> subprocess.CompletedProcess:
+        res = self.r.run("tc", "--change", self.CID, "--scaffold")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        return res
+
+    def move_delta(self) -> None:
+        (self.r.root / self.BASE / "specs/auth").rename(self.r.root / self.BASE / "specs/account")
+
+    def header(self, sid: str = "SCN-AUTH-0001") -> str:
+        return next(l for l in self.r.read(self.feat(sid)).split("\n") if l.startswith("# 스펙:"))
+
+    def test_skeleton_header_points_to_the_delta_it_came_from(self):
+        self.assertEqual(self.header(), f"# 스펙: {self.OLD}")
+
+    def test_scaffold_follows_a_moved_delta_and_changes_only_that_line(self):
+        before = {s: self.r.read(self.feat(s)) for s in ("SCN-AUTH-0001", "SCN-AUTH-0002")}
+        self.move_delta()
+        res = self.scaffold()
+        for sid, old in before.items():
+            self.assertEqual(self.r.read(self.feat(sid)), old.replace(f"# 스펙: {self.OLD}", f"# 스펙: {self.NEW}"), sid)
+            self.assertIn("스펙 경로: " + self.feat(sid), res.stdout)
+        self.assertIn(f"전: {self.OLD}", res.stdout)
+        self.assertIn(f"지금: {self.NEW}", res.stdout)
+        self.assertNotIn("--stamp", res.stdout)               # 지문과 단계는 그대로라 stamp 안내가 필요 없다
+        self.assertNotIn("뼈대를 만들 Scenario 없음", res.stdout)
+
+    def test_scaffold_leaves_docs_alone_when_the_path_is_already_current(self):
+        before = {s: self.r.read(self.feat(s)) for s in ("SCN-AUTH-0001", "SCN-AUTH-0002")}
+        stale = 1_000_000_000_000_000_000                     # 2001년. 다시 쓰면 수정 시각이 바뀐다
+        for s in before:
+            os.utime(self.r.root / self.feat(s), ns=(stale, stale))
+        res = self.scaffold()
+        self.assertNotIn("스펙 경로:", res.stdout)
+        for s, text in before.items():
+            self.assertEqual(self.r.read(self.feat(s)), text)
+            self.assertEqual((self.r.root / self.feat(s)).stat().st_mtime_ns, stale, s)     # 파일을 쓰지 않았다
+        self.move_delta()
+        self.scaffold()
+        text = self.r.read(self.feat())
+        os.utime(self.r.root / self.feat(), ns=(stale, stale))
+        self.assertNotIn("스펙 경로:", self.scaffold().stdout)        # 한 번 맞춘 뒤 다시 불러도 그대로
+        self.assertEqual(self.r.read(self.feat()), text)
+        self.assertEqual((self.r.root / self.feat()).stat().st_mtime_ns, stale)
+
+    def test_scaffold_does_not_add_a_header_path_to_a_doc_without_one(self):
+        """사람이 지운 문서, 머리 밖(Feature 줄 뒤)에 같은 꼴 줄이 있는 문서는 건드리지 않는다."""
+        text = self.r.read(self.feat())
+        gone = text.replace(f"# 스펙: {self.OLD}\n", "")
+        below = gone.replace("Feature: " + self.CID + "\n", "Feature: " + self.CID + f"\n# 스펙: {self.OLD}\n")
+        self.assertNotEqual(gone, text)
+        self.assertNotEqual(below, gone)
+        self.move_delta()
+        for name, doc in (("지운 문서", gone), ("머리 밖 줄", below)):
+            with self.subTest(name):
+                self.r.write(self.feat(), doc)
+                res = self.scaffold()
+                self.assertEqual(self.r.read(self.feat()), doc)
+                self.assertNotIn("스펙 경로: " + self.feat(), res.stdout)
+
+    def test_scaffold_keeps_line_endings_of_the_header_line(self):
+        self.move_delta()
+        text = self.r.read(self.feat())
+        crlf = text.replace("\n", "\r\n")
+        self.r.write(self.feat(), crlf)
+        self.scaffold()
+        self.assertEqual(self.r.read(self.feat()), crlf.replace(f"# 스펙: {self.OLD}", f"# 스펙: {self.NEW}"))
+        self.assertNotRegex(self.r.read(self.feat()), r"(?<!\r)\n")
+        # 섞인 문서(머리 줄만 LF): 그 줄은 제 끝 문자를 지킨다
+        mixed = crlf.replace(f"# 스펙: {self.OLD}\r\n", f"# 스펙: {self.OLD}\n")
+        self.r.write(self.feat(), mixed)
+        self.scaffold()
+        self.assertEqual(self.r.read(self.feat()), mixed.replace(f"# 스펙: {self.OLD}", f"# 스펙: {self.NEW}"))
+
+    def test_scaffold_fixes_header_path_and_spec_notes_in_one_call(self):
+        """델타를 옮기면서 문장도 고친 경우: 둘 다 맞추고 각각 전, 지금을 보인다. stamp 안내는 문장 쪽에만 붙는다."""
+        self.move_delta()
+        self.r.write(self.NEW, self.r.read(self.NEW).replace("a user fails login 5 times", "a user fails login 3 times"))
+        res = self.scaffold()
+        text = self.r.read(self.feat())
+        self.assertIn(f"# 스펙: {self.NEW}", text)
+        self.assertIn("# 스펙 WHEN: a user fails login 3 times", text)
+        self.assertIn("스펙 경로: " + self.feat(), res.stdout)
+        self.assertIn("스펙 주석: " + self.feat(), res.stdout)
+        self.assertIn("tc --stamp SCN-AUTH-0001", res.stdout)         # 문장이 바뀐 문서라 단계를 맞춘 뒤 stamp
+
+    def test_stamp_does_not_touch_the_header_path(self):
+        """지문은 경로와 상관없는 표시다. 경로는 --scaffold 가 맞춘다."""
+        text = self.r.read(self.feat())
+        given = next(l for l in text.split("\n") if l.strip().startswith("Given"))
+        self.r.write(self.feat(), text.replace(given, '    Given 잠기지 않은 계정 "lock01"이 있다'))      # 빈칸이 있으면 stamp 가 멈춘다
+        self.move_delta()
+        res = self.r.run("tc", "--change", self.CID, "--stamp", "SCN-AUTH-0001")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("지문: " + self.feat(), res.stdout)
+        self.assertNotIn("스펙 경로:", res.stdout)
+        self.assertEqual(self.header(), f"# 스펙: {self.OLD}")
+
+    def test_header_path_helpers(self):
+        """스크립트 안 함수: 줄 하나만, 머리(빈 줄, 주석, 태그 줄)에서만, 같으면 같은 글을 돌려준다."""
+        f = specloop.refresh_spec_path
+        doc = "# 제목\n# 스펙: a/spec.md\n# 스펙 WHEN: x\n@SCN-X-0001\nFeature: c\n"
+        self.assertEqual(f(doc, "b/spec.md"), doc.replace("a/spec.md", "b/spec.md"))
+        self.assertEqual(f(doc, "a/spec.md"), doc)
+        self.assertEqual(f(doc.replace("# 스펙: a/spec.md\n", ""), "b/spec.md"), doc.replace("# 스펙: a/spec.md\n", ""))
+        self.assertEqual(f("# 스펙：a/spec.md  \nFeature: c", "b/spec.md"), "# 스펙：b/spec.md\nFeature: c")      # 전각 콜론, 줄 끝 공백
+        self.assertEqual(f("# 스펙:\nFeature: c\n", "b/spec.md"), "# 스펙:\nFeature: c\n")                   # 경로가 빈 줄은 건드리지 않는다
+        self.assertEqual(f("", "b/spec.md"), "")
+        self.assertEqual(specloop.spec_path_of(doc), "a/spec.md")
+        self.assertIsNone(specloop.spec_path_of("Feature: c\n# 스펙: a/spec.md\n"))
+
+
 class ScreenlessManualTcDocTest(unittest.TestCase):
     """화면 없는 수동 Scenario(채점 스크립트, 명령줄 도구): TC 문서 조작은 시험자가 터미널에서 하는 일로 쓴다.
 

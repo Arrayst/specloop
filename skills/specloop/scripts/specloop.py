@@ -1334,6 +1334,52 @@ def report_spec_note_change(prof: Profile, p: Path, old: str, new: str, how: str
             print(f"      지금: {t}")
 
 
+SPEC_PATH_RE = re.compile(r"^(\s*#\s*스펙\s*[:：]\s*)(\S.*?)\s*$")     # 머리 주석 「# 스펙: <델타 경로>」(뼈대가 쓴다). 줄 끝 문자는 뺀 줄에 맞춘다
+
+
+def spec_path_line(lines: list[str]) -> tuple[int, re.Match] | None:
+    """TC 문서 머리(맨 앞의 빈 줄, `#` 주석, `@` 태그 줄이 이어지는 곳)에서 「# 스펙: <경로>」 줄 하나. Feature 줄부터는 보지 않는다.
+    「# 스펙 WHEN: 문장」 주석은 꼴이 달라 잡히지 않는다."""
+    for i, ln in enumerate(lines):
+        body = ln.rstrip("\r\n")
+        s = body.strip()
+        if s and not s.startswith(("#", "@")):
+            return None
+        if m := SPEC_PATH_RE.match(body):
+            return i, m
+    return None
+
+
+def spec_path_of(text: str) -> str | None:
+    """TC 문서 머리 주석 「# 스펙: <델타 경로>」의 경로. 없으면 None."""
+    hit = spec_path_line(re.findall(r"[^\n]*\n|[^\n]+", text))
+    return hit[1][2] if hit else None
+
+
+def refresh_spec_path(text: str, spec_path: str) -> str:
+    """TC 문서 머리 주석 「# 스펙: <델타 경로>」(뼈대가 넣은 경로)를 지금 Scenario 가 있는 델타 경로로 바꾼다.
+
+    스펙 델타 파일을 다른 capability 폴더로 옮기면 뼈대가 쓴 옛 경로가 남는 것을 고친다. 그 줄만 바꾸고 지문, 단계, 그 밖 줄은
+    바이트 그대로 두며, 바꾸는 줄은 제 끝 문자(LF, CRLF)를 지킨다. 경로가 이미 같으면 text 를 그대로 돌려준다.
+    머리에 그 줄이 없는 문서(사람이 지운 문서, Feature 줄 뒤에 같은 꼴 줄만 있는 문서)에는 새로 넣지 않는다(주석 갱신과 같은 규칙).
+    """
+    lines = re.findall(r"[^\n]*\n|[^\n]+", text)          # 줄 끝 문자를 붙여 나눈다(parse_feature 와 같이 \n 이 줄 끝)
+    hit = spec_path_line(lines)
+    if not hit or hit[1][2] == spec_path:
+        return text
+    i, m = hit
+    eol = lines[i][len(lines[i].rstrip("\r\n")):]
+    lines[i] = f"{m[1]}{spec_path}{eol}"
+    return "".join(lines)
+
+
+def report_spec_path_change(prof: Profile, p: Path, old: str, new: str) -> None:
+    """바뀐 머리 주석 경로를 전, 지금으로 보인다(--scaffold). 지문과 단계는 안 바뀌니 stamp 안내는 붙이지 않는다."""
+    print(f"  스펙 경로: {rel(prof, p)} (머리 주석 「# 스펙:」, 지문과 단계는 그대로)")
+    print(f"      전: {spec_path_of(old)}")
+    print(f"      지금: {spec_path_of(new)}")
+
+
 def stamp_feature(text: str, h: str) -> str:
     if re.search(r"@spec-[0-9a-f]+", text):
         return re.sub(r"@spec-[0-9a-f]+", f"@spec-{h}", text, count=1)
@@ -1932,7 +1978,7 @@ def cmd_asm(prof: Profile, a) -> int:
 
 
 def tc_docs(prof: Profile, cid: str, d: Path, a) -> None:
-    """--scaffold: TC 문서가 필요한데 없는 Scenario 에 뼈대, 이미 있는 TC 문서는 「# 스펙」 주석만 지금 스펙으로.
+    """--scaffold: TC 문서가 필요한데 없는 Scenario 에 뼈대, 이미 있는 TC 문서는 「# 스펙」 주석과 머리 주석의 델타 경로만 지금 스펙으로.
     --stamp: 단계를 다시 맞춘 TC 문서에 지금 스펙 지문(주석도 지금 스펙으로)."""
     scns = {s["id"]: s for s in change_scenarios(prof, d) if s["id"]}
     rows, _, _ = tc_matrix(prof, cid, [])
@@ -1950,11 +1996,12 @@ def tc_docs(prof: Profile, cid: str, d: Path, a) -> None:
                 plan.append((p, new, [(print, f"  뼈대: {rel(prof, p)}")]))
                 filled += bool(given)
                 continue
-            # 이미 있는 TC 문서: 「# 스펙」 주석(스펙 사본)만 지금 스펙으로. 단계, 지문은 그대로라 낡음 점검은 남는다
+            # 이미 있는 TC 문서: 「# 스펙」 주석(스펙 사본)과 머리 주석의 델타 경로만 지금 스펙으로. 단계, 지문은 그대로라 낡음 점검은 남는다
             if p.exists() and r["id"] in scns:
                 text = read_text(p) or ""
                 refreshed = refresh_spec_notes(text, scns[r["id"]])
-                new = fill_given(refreshed, given) if given else refreshed       # --given: Given 이 빈칸 그대로인 문서만
+                pathed = refresh_spec_path(refreshed, rel(prof, scns[r["id"]]["file"]))      # 델타 파일을 다른 폴더로 옮긴 뒤의 옛 경로
+                new = fill_given(pathed, given) if given else pathed             # --given: Given 이 빈칸 그대로인 문서만
                 say: list[tuple] = []
                 if refreshed != text:
                     # 지문이 지금 스펙과 같으면 옛 문장만 고친 것이라 stamp 가 필요 없다. 지문 값만 본다(뼈대의 빈칸 등 형식 오류가 있으면 tc 상태가 낡음이 아니라 형식 오류로 나온다)
@@ -1962,7 +2009,9 @@ def tc_docs(prof: Profile, cid: str, d: Path, a) -> None:
                     say.append((report_spec_note_change, prof, p, text, refreshed,
                                 "단계, 지문은 그대로(지문이 지금 스펙이라 stamp 필요 없음)" if current
                                 else f"단계, 지문은 그대로. 단계를 다시 맞춘 뒤 tc --stamp {r['id']}"))
-                if new != refreshed:
+                if pathed != refreshed:
+                    say.append((report_spec_path_change, prof, p, refreshed, pathed))        # 지문, 단계는 그대로라 stamp 안내 없음
+                if new != pathed:
                     say.append((print, f"  준비 채움: {rel(prof, p)}"))
                     filled += 1
                 elif given:
@@ -3116,7 +3165,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("tc"); p.add_argument("--change"); p.add_argument("--results", nargs="*")
     p.add_argument("--only-results", action="store_true", help="--results 만 읽는다 (기본: 프로필 results 에 더함)")
     p.add_argument("--write", action="store_true")
-    p.add_argument("--scaffold", action="store_true", help="TC 문서(tc/<ID>.feature)가 필요한데 없는 Scenario 에 뼈대. 이미 있는 TC 문서는 「# 스펙」 주석만 지금 스펙으로")
+    p.add_argument("--scaffold", action="store_true", help="TC 문서(tc/<ID>.feature)가 필요한데 없는 Scenario 에 뼈대. 이미 있는 TC 문서는 「# 스펙」 주석과 머리 주석 「# 스펙: <델타 경로>」만 지금 스펙으로(경로는 델타 파일을 다른 폴더로 옮긴 뒤 새로 받는다)")
     p.add_argument("--given", action="append", metavar="줄",
                    help="--scaffold 와 같이: 문서마다 같은 준비(계정, 시작 화면) 문장. 새 뼈대의 Given 과, 이미 있는 TC 문서 중 Given 이 괄호 빈칸 그대로인 것을 "
                         "이 문장으로 채운다(여러 번 주면 Given, And 줄). 사람이 채운 Given, 지문, When, Then, 주석은 안 건드린다. 채운 문서와 건너뛴 문서 수를 보인다")

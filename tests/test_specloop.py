@@ -1600,7 +1600,7 @@ class AuditTest(unittest.TestCase):
             for cmd in (("tc", "--change", "add-login-lock"), ("check", "--change", "add-login-lock")):
                 out = r.run(*cmd).stdout
                 self.assertIn("표본 감사 1 · 판정 1 (맞음 0 · 약함 1", out)
-                self.assertIn("줄 번호에 ID 없음 1 (판정 전, 지웠거나 줄이 밀렸다", out)
+                self.assertIn("줄 번호에 ID 없음 1 (판정 전, ID 를 지웠거나 줄이 밀렸거나 파일을 옮기거나 지웠다", out)
                 self.assertNotIn("판정 안 한 것", out)
             self.assertEqual(before, r.read(self.AUDIT_FILE))                       # 집계만 읽고 파일은 안 건드린다
         finally:
@@ -1627,29 +1627,240 @@ class AuditTest(unittest.TestCase):
         finally:
             r.close()
 
-    def test_audit_line_shift_is_not_called_a_deleted_id_and_shows_the_new_place(self):
-        """시험 파일 윗줄을 고쳐 ID 줄 번호만 밀린 것을 「ID 를 지워 연결이 없어졌다」로 말하지 않는다(그 줄 번호에 ID 가 없다).
-        같은 파일에 같은 Scenario 의 지금 연결이 있으면 새 자리를 보인다. 표 줄의 파일:줄 은 자동으로 바꾸지 않는다."""
-        r = self._two_links_repo()
+    # ---- 줄이 밀린 표 줄은 후보가 하나면 새 자리로 옮긴다 (제보 31)
+
+    SHIFT_F = "server/src/test/web/shift.spec.js"
+    SHIFT_BODY = ("test('잠금 SCN-AUTH-0001', () => {\n  expect(locked()).toBe(true);\n});\n"
+                  "test('해제 SCN-AUTH-0002', () => {\n  expect(unlocked()).toBe(true);\n});\n")
+
+    def _shift_repo(self, body: str | None = None, n: str = "9") -> "Repo":
+        """shift.spec.js 의 시험 둘(SCN-AUTH-0001 :1, SCN-AUTH-0002 :4)로 표본 감사 표를 만든 저장소."""
+        r = Repo()
+        r.change()
+        r.write(self.SHIFT_F, body or self.SHIFT_BODY)
+        r.junit(("SCN-AUTH-0001", "pass"), ("SCN-AUTH-0002", "pass"))
+        r.run("tc", "--change", "add-login-lock", "--audit", n, "--seed", "1")
+        return r
+
+    def _set_row(self, r: "Repo", sid: str, loc: str, verdict: str = "", memo: str = "") -> None:
+        """표에서 아직 빈 줄 하나의 판정, 메모 칸을 채운다."""
+        doc = r.read(self.AUDIT_FILE)
+        row = f"| {sid} | `{loc}` |  |  |"
+        assert row in doc, doc
+        r.write(self.AUDIT_FILE, doc.replace(row, f"| {sid} | `{loc}` | {verdict} | {memo} |", 1))
+
+    def _table_rows(self, r: "Repo") -> list[str]:
+        return [l for l in r.read(self.AUDIT_FILE).split("## 내용")[0].splitlines() if l.startswith("| SCN-")]
+
+    def _push_down(self, r: "Repo", lines: int = 1) -> None:
+        """시험 파일 윗줄에 상수를 더한다(ID 는 그대로, 줄 번호만 밀린다)."""
+        r.write(self.SHIFT_F, "const LIMIT = 5;\n" * lines + r.read(self.SHIFT_F))
+
+    def test_audit_moves_judged_rows_to_the_new_line_when_the_file_shifted(self):
+        """제보 31: 시험 파일 윗줄에 상수를 더해 판정한 표 줄의 줄 번호가 밀렸다. 같은 파일에 같은 시험이 하나뿐이면 표 줄의 파일:줄 을
+        새 자리로 옮기고 판정과 메모는 그대로 둔다. 옮긴 줄을 알리고, 시험 내용이 바뀌었으면 다시 판정하라고 한다."""
+        r = self._shift_repo()
         try:
-            r.run("tc", "--change", "add-login-lock", "--audit", "9", "--seed", "1")
-            self._judge(r, LOCK="맞음")                                              # lock.spec.js 줄은 판정 전
-            for f in ("server/src/test/LockTest.java", "server/src/test/web/lock.spec.js"):
-                r.write(f, "// 윗줄\n// 윗줄\n" + r.read(f))                           # ID 는 그대로, 줄 번호만 2씩 밀림
+            self._set_row(r, "SCN-AUTH-0001", f"{self.SHIFT_F}:1", "맞음", "내가 읽음")
+            self._set_row(r, "SCN-AUTH-0002", f"{self.SHIFT_F}:4", "약함")
+            self._push_down(r)
             note = r.run("tc", "--change", "add-login-lock").stdout
-            self.assertIn("줄 번호에 ID 없음 1 (판정 전, 지웠거나 줄이 밀렸다", note)
+            self.assertIn("옮길 수 있음 2", note)                                     # 집계도 옮기기 전에 알린다
             out = r.run("tc", "--change", "add-login-lock", "--audit", "0").stdout
-            self.assertNotIn("연결이 없어", out)                                     # 연결은 새 줄 번호로 살아 있다
-            self.assertIn("그 줄 번호에 ID 가 없어 표에서 뺀 줄 1 (판정 전이라 지웠다. ID 를 지웠거나 줄이 밀렸다)", out)
-            self.assertIn("  SCN-AUTH-0001 `server/src/test/web/lock.spec.js:1` → 같은 파일의 지금 연결 "
-                          "`server/src/test/web/lock.spec.js:3`", out)
-            self.assertIn("그 줄 번호에 ID 가 없는 줄 1 은 판정했거나 메모를 적은 것이라 표에 남겼다", out)
-            self.assertIn("  SCN-AUTH-0001 `server/src/test/LockTest.java:2` → 같은 파일의 지금 연결 "
-                          "`server/src/test/LockTest.java:4`", out)
+            self.assertEqual(self._table_rows(r), [
+                f"| SCN-AUTH-0001 | `{self.SHIFT_F}:2` | 맞음 | 내가 읽음 |", f"| SCN-AUTH-0002 | `{self.SHIFT_F}:5` | 약함 |  |"])
+            self.assertIn("줄이 밀린 표 줄 2 의 파일:줄 을 지금 자리로 옮겼다", out)
+            self.assertIn(f"  SCN-AUTH-0001 `{self.SHIFT_F}:1` → `{self.SHIFT_F}:2`", out)
+            self.assertIn("2: test('잠금 SCN-AUTH-0001'", out)                        # 새 ID 줄 원문을 보여 준다
+            self.assertIn("시험 내용이 바뀌었으면 그 줄은 다시 판정한다", out)
+            self.assertNotIn("표에서 뺀", out)
+            self.assertNotIn("그 줄 번호에 ID 가 없는 줄", out)
+            self.assertIn("표본 감사 2 · 판정 2 (맞음 1 · 약함 1", out)
+            self.assertNotIn("줄 번호에 ID 없음", out)
             doc = r.read(self.AUDIT_FILE)
-            self.assertIn(self.LOCK_ROW + " 맞음 |", doc.split("## 내용")[0])         # 판정은 옛 줄 번호 그대로 남는다
-            self.assertNotIn("lock.spec.js:1", doc.split("## 내용")[0])
-            self.assertIn("(그 줄 번호에 ID 가 없다)", doc)
+            self.assertNotIn("그 줄 번호에 ID 가 없다", doc)                          # 내용 절도 새 자리로 읽는다
+            self.assertIn("- `3: expect(locked()).toBe(true);`", doc)
+            # 옮긴 뒤 새 표본을 더해도 같은 시험을 또 뽑지 않는다
+            out = r.run("tc", "--change", "add-login-lock", "--audit", "12", "--seed", "3").stdout
+            self.assertIn("새 표본 0 (연결 쌍 2 · 이미 표에 2)", out)
+            self.assertEqual(len(self._table_rows(r)), 2)
+            self.assertNotIn("지금 자리로 옮겼다", out)                                # 이미 옮겼으니 다시 알리지 않는다
+        finally:
+            r.close()
+
+    def test_audit_moves_unjudged_rows_too_instead_of_dropping_them(self):
+        """판정 전 줄도 같은 규칙이다: 지우고 다시 뽑게 하지 않고 새 자리로 옮긴다."""
+        r = self._shift_repo()
+        try:
+            self._set_row(r, "SCN-AUTH-0001", f"{self.SHIFT_F}:1", "맞음")            # 0002 줄은 판정 전
+            self._push_down(r, 3)
+            note = r.run("tc", "--change", "add-login-lock").stdout
+            self.assertIn("표본 감사 2 · 판정 1", note)
+            self.assertIn("판정 안 한 것 1", note)                                    # 옮길 수 있는 줄은 지워질 줄이 아니라 판정 전 줄로 센다
+            self.assertIn("옮길 수 있음 2", note)
+            self.assertNotIn("줄 번호에 ID 없음", note)
+            out = r.run("tc", "--change", "add-login-lock", "--audit", "0").stdout
+            self.assertEqual(self._table_rows(r), [
+                f"| SCN-AUTH-0001 | `{self.SHIFT_F}:4` | 맞음 |  |", f"| SCN-AUTH-0002 | `{self.SHIFT_F}:7` |  |  |"])
+            self.assertIn("줄이 밀린 표 줄 2 의 파일:줄 을 지금 자리로 옮겼다", out)
+            self.assertNotIn("표에서 뺀 줄", out)
+            self.assertIn("표본 감사 2 · 판정 1", out)
+            self.assertIn("판정 안 한 것 1", out)
+        finally:
+            r.close()
+
+    def test_audit_does_not_move_when_the_file_has_two_tests_for_the_scenario(self):
+        """후보가 둘 이상이면(같은 파일에 같은 Scenario 의 시험이 둘) 어느 시험인지 모르니 옮기지 않는다. 지금처럼 후보 자리를 숫자순으로 보인다."""
+        two = ("test('잠금 SCN-AUTH-0001 5회', () => {\n  expect(lock(5)).toBe(true);\n});\n"
+               "test('잠금 SCN-AUTH-0001 4회', () => {\n  expect(lock(4)).toBe(false);\n});\n")
+        r = self._shift_repo(two, "0")
+        try:
+            r.write(self.AUDIT_FILE, "# 표본 감사\n\n## 표본\n\n| Scenario | 테스트 | 판정 | 메모 |\n|---|---|---|---|\n"
+                    f"| SCN-AUTH-0001 | `{self.SHIFT_F}:1` | 맞음 |  |\n\n## 내용\n\n")
+            self._push_down(r)
+            out = r.run("tc", "--change", "add-login-lock", "--audit", "0").stdout
+            self.assertEqual(self._table_rows(r), [f"| SCN-AUTH-0001 | `{self.SHIFT_F}:1` | 맞음 |  |"])
+            self.assertNotIn("지금 자리로 옮겼다", out)
+            self.assertIn("그 줄 번호에 ID 가 없는 줄 1 은 판정했거나 메모를 적은 것이라 표에 남겼다", out)
+            self.assertIn(f"  SCN-AUTH-0001 `{self.SHIFT_F}:1` → 같은 파일의 지금 연결 `{self.SHIFT_F}:2`, `{self.SHIFT_F}:5`", out)
+            self.assertIn("후보가 둘 이상이라 안 옮겼다", out)
+        finally:
+            r.close()
+
+    def test_audit_does_not_move_when_several_table_rows_are_shifted_for_one_candidate(self):
+        """같은 파일 같은 Scenario 로 밀린 표 줄이 둘인데 지금 시험이 하나면 어느 줄이 그 시험인지 모른다(한 시험이 없어졌거나 새로 썼다). 안 옮긴다."""
+        r = self._shift_repo(n="0")
+        try:
+            r.write(self.AUDIT_FILE, "# 표본 감사\n\n## 표본\n\n| Scenario | 테스트 | 판정 | 메모 |\n|---|---|---|---|\n"
+                    f"| SCN-AUTH-0001 | `{self.SHIFT_F}:1` | 맞음 |  |\n| SCN-AUTH-0001 | `{self.SHIFT_F}:20` | 틀린 연결 |  |\n\n## 내용\n\n")
+            self._push_down(r)
+            out = r.run("tc", "--change", "add-login-lock", "--audit", "0").stdout
+            self.assertEqual(self._table_rows(r), [
+                f"| SCN-AUTH-0001 | `{self.SHIFT_F}:1` | 맞음 |  |", f"| SCN-AUTH-0001 | `{self.SHIFT_F}:20` | 틀린 연결 |  |"])
+            self.assertNotIn("지금 자리로 옮겼다", out)
+            self.assertIn("밀린 표 줄이 여럿이라 안 옮겼다", out)
+        finally:
+            r.close()
+
+    def test_audit_does_not_move_onto_a_place_a_judged_row_already_holds(self):
+        """새 자리가 이미 판정한 줄로 표에 있으면 옮기지 않고 알린다(같은 키 두 줄이 생기지 않는다). 판정은 둘 다 남는다."""
+        r = self._shift_repo()
+        try:
+            self._set_row(r, "SCN-AUTH-0001", f"{self.SHIFT_F}:1", "맞음")
+            self._push_down(r)
+            doc = r.read(self.AUDIT_FILE)
+            r.write(self.AUDIT_FILE, doc.replace("\n## 내용", f"| SCN-AUTH-0001 | `{self.SHIFT_F}:2` | 약함 |  |\n\n## 내용", 1))
+            out = r.run("tc", "--change", "add-login-lock", "--audit", "0").stdout
+            rows = self._table_rows(r)
+            self.assertIn(f"| SCN-AUTH-0001 | `{self.SHIFT_F}:1` | 맞음 |  |", rows)
+            self.assertIn(f"| SCN-AUTH-0001 | `{self.SHIFT_F}:2` | 약함 |  |", rows)
+            self.assertEqual(len([x for x in rows if "SCN-AUTH-0001" in x]), 2)
+            self.assertNotIn(f"SCN-AUTH-0001 `{self.SHIFT_F}:1` → `{self.SHIFT_F}:2`", out)      # 0001 은 안 옮긴다(0002 의 판정 전 줄은 정상으로 옮겨진다)
+            self.assertIn("새 자리가 이미 표에 있어 안 옮겼다", out)
+        finally:
+            r.close()
+
+    def test_audit_moved_judged_row_wins_over_a_blank_row_that_took_the_new_place(self):
+        """옛 판이나 `--audit N` 이 밀린 시험을 새 표본으로 이미 더했다(빈 줄). 판정한 줄을 그 자리로 옮기고 빈 줄은 뺀다: 판정이 사라지지 않는다."""
+        r = self._shift_repo(n="0")
+        try:
+            r.write(self.AUDIT_FILE, "# 표본 감사\n\n## 표본\n\n| Scenario | 테스트 | 판정 | 메모 |\n|---|---|---|---|\n"
+                    f"| SCN-AUTH-0001 | `{self.SHIFT_F}:1` | 맞음 | 읽음 |\n| SCN-AUTH-0001 | `{self.SHIFT_F}:2` |  |  |\n\n## 내용\n\n")
+            self._push_down(r)
+            out = r.run("tc", "--change", "add-login-lock", "--audit", "0").stdout
+            self.assertEqual(self._table_rows(r), [f"| SCN-AUTH-0001 | `{self.SHIFT_F}:2` | 맞음 | 읽음 |"])
+            self.assertIn("줄이 밀린 표 줄 1 의 파일:줄 을 지금 자리로 옮겼다", out)
+            self.assertIn("같은 표본이 표에 두 줄 이상 올라 있어", out)
+            self.assertIn("표본 감사 1 · 판정 1", out)
+        finally:
+            r.close()
+
+    def test_audit_keeps_judged_rows_when_a_hand_edited_table_has_the_same_key_twice(self):
+        """리뷰 6회차 1-1: 사람이 안내대로 표 줄의 파일:줄 을 고쳐 같은 키 두 줄이 생기면 나중 줄이 앞 줄을 덮어 판정이 사라졌다.
+        판정한 줄을 버리지 않는다: 빈 줄만 빼고, 둘 다 판정했으면 둘 다 남기고 알린다."""
+        r = self._shift_repo(n="0")
+        try:
+            head = "# 표본 감사\n\n## 표본\n\n| Scenario | 테스트 | 판정 | 메모 |\n|---|---|---|---|\n"
+            r.write(self.AUDIT_FILE, head + f"| SCN-AUTH-0001 | `{self.SHIFT_F}:1` | 맞음 | 읽음 |\n"
+                    f"| SCN-AUTH-0001 | `{self.SHIFT_F}:1` |  |  |\n\n## 내용\n\n")
+            out = r.run("tc", "--change", "add-login-lock", "--audit", "0").stdout
+            self.assertEqual(self._table_rows(r), [f"| SCN-AUTH-0001 | `{self.SHIFT_F}:1` | 맞음 | 읽음 |"])
+            self.assertIn("같은 표본이 표에 두 줄 이상 올라 있어 판정이나 메모가 있는 줄만 남겼다 1", out)
+            # 빈 줄이 앞이고 판정한 줄이 뒤여도(덮어쓰던 순서) 판정이 남는다
+            r.write(self.AUDIT_FILE, head + f"| SCN-AUTH-0001 | `{self.SHIFT_F}:1` |  |  |\n"
+                    f"| SCN-AUTH-0001 | `{self.SHIFT_F}:1` | 약함 |  |\n\n## 내용\n\n")
+            r.run("tc", "--change", "add-login-lock", "--audit", "0")
+            self.assertEqual(self._table_rows(r), [f"| SCN-AUTH-0001 | `{self.SHIFT_F}:1` | 약함 |  |"])
+            # 둘 다 판정했고 서로 다르면 둘 다 남기고 한 줄을 지우라고 알린다
+            r.write(self.AUDIT_FILE, head + f"| SCN-AUTH-0001 | `{self.SHIFT_F}:1` | 맞음 |  |\n"
+                    f"| SCN-AUTH-0001 | `{self.SHIFT_F}:1` | 약함 |  |\n\n## 내용\n\n")
+            out = r.run("tc", "--change", "add-login-lock", "--audit", "0").stdout
+            self.assertEqual(len(self._table_rows(r)), 2)
+            self.assertIn("판정이 서로 다른 두 줄이 모두 남았다", out)
+            self.assertIn("표본 감사 2 · 판정 2", out)
+        finally:
+            r.close()
+
+    def test_audit_move_is_limited_to_the_changes_called(self):
+        """다른 change 의 표본 줄은 이번에 부른 change 의 연결만 보고 옮기므로 안 옮긴다(그 change 를 부르면 옮긴다)."""
+        r = self._shift_repo()
+        try:
+            d = "openspec/changes/other-change"
+            r.write(f"{d}/proposal.md", PROPOSAL)
+            r.write(f"{d}/tasks.md", TASKS)
+            r.write(f"{d}/specs/auth/spec.md", DELTA.replace("SCN-AUTH-0001", "SCN-OTH-0001").replace("SCN-AUTH-0002", "SCN-OTH-0002"))
+            self.assertEqual(r.run("new", "other-change", "--title", "다른 것", "--ref", "PROJ-2").returncode, 0)
+            r.write("server/src/test/OtherTest.java", '@Test\nvoid other() { // SCN-OTH-0001\n  assertThat(x()).isTrue();\n}\n')
+            r.junit(("SCN-AUTH-0001", "pass"), ("SCN-AUTH-0002", "pass"), ("SCN-OTH-0001", "pass"))
+            r.run("tc", "--change", "other-change", "--audit", "9", "--seed", "1")
+            self._set_row(r, "SCN-OTH-0001", "server/src/test/OtherTest.java:2", "맞음")
+            r.write("server/src/test/OtherTest.java", "// 윗줄\n" + r.read("server/src/test/OtherTest.java"))
+            out = r.run("tc", "--change", "add-login-lock", "--audit", "0").stdout
+            self.assertIn("| SCN-OTH-0001 | `server/src/test/OtherTest.java:2` | 맞음 |", r.read(self.AUDIT_FILE))
+            self.assertNotIn("지금 자리로 옮겼다", out)
+            out = r.run("tc", "--change", "other-change", "--audit", "0").stdout
+            self.assertIn("| SCN-OTH-0001 | `server/src/test/OtherTest.java:3` | 맞음 |", r.read(self.AUDIT_FILE))
+            self.assertIn("줄이 밀린 표 줄 1 의 파일:줄 을 지금 자리로 옮겼다", out)
+        finally:
+            r.close()
+
+    def test_audit_lists_candidates_in_line_order_up_to_three_with_the_rest_counted(self):
+        """리뷰 6회차 1-2: 「같은 파일의 지금 연결」을 줄 번호 숫자순으로(`:4` 가 `:40` 앞), 3곳까지 보이고 나머지는 「외 n」."""
+        many = "".join(f"test('잠금 SCN-AUTH-0001 {i}', () => {{\n  expect(lock({i})).toBe(true);\n}});\n" for i in range(14))
+        r = self._shift_repo(many, "0")
+        try:
+            r.write(self.AUDIT_FILE, "# 표본 감사\n\n## 표본\n\n| Scenario | 테스트 | 판정 | 메모 |\n|---|---|---|---|\n"
+                    f"| SCN-AUTH-0001 | `{self.SHIFT_F}:200` | 맞음 |  |\n\n## 내용\n\n")
+            out = r.run("tc", "--change", "add-login-lock", "--audit", "0").stdout
+            self.assertIn(f"  SCN-AUTH-0001 `{self.SHIFT_F}:200` → 같은 파일의 지금 연결 "
+                          f"`{self.SHIFT_F}:1`, `{self.SHIFT_F}:4`, `{self.SHIFT_F}:7` 외 11", out)
+        finally:
+            r.close()
+
+    def test_audit_caps_the_list_of_kept_shifted_rows_like_the_dropped_list(self):
+        """리뷰 6회차 1-3: 판정한 채 남은 줄이 10줄을 넘으면 앞 10줄만 보이고 「… 외 n」(표에서 뺀 줄 쪽과 같다)."""
+        r = self._shift_repo(n="0")
+        try:
+            rows = "".join(f"| SCN-AUTH-0001 | `{self.SHIFT_F}:{100 + i}` | 맞음 |  |\n" for i in range(12))
+            r.write(self.AUDIT_FILE, "# 표본 감사\n\n## 표본\n\n| Scenario | 테스트 | 판정 | 메모 |\n|---|---|---|---|\n" + rows + "\n## 내용\n\n")
+            out = r.run("tc", "--change", "add-login-lock", "--audit", "0").stdout
+            self.assertIn("그 줄 번호에 ID 가 없는 줄 12 은 판정했거나 메모를 적은 것이라 표에 남겼다", out)
+            self.assertEqual(len([l for l in out.splitlines() if l.startswith("  SCN-AUTH-0001 `")]), 10)
+            self.assertIn("  … 외 2", out)
+        finally:
+            r.close()
+
+    def test_audit_gone_wording_covers_a_moved_or_deleted_file(self):
+        """리뷰 6회차 1-4: 「ID 를 지웠거나 줄이 밀렸다」에 시험 파일을 옮기거나 지운 경우를 더한다(출력과 집계 줄 모두)."""
+        r = self._shift_repo()
+        try:
+            self._set_row(r, "SCN-AUTH-0001", f"{self.SHIFT_F}:1", "맞음")
+            (r.root / self.SHIFT_F).rename(r.root / "server/src/test/web/renamed.spec.js")      # 시험 파일 이름을 바꿈: ID 는 그대로
+            note = r.run("tc", "--change", "add-login-lock").stdout
+            self.assertIn("줄 번호에 ID 없음 1 (판정 전, ID 를 지웠거나 줄이 밀렸거나 파일을 옮기거나 지웠다", note)
+            out = r.run("tc", "--change", "add-login-lock", "--audit", "0").stdout
+            self.assertIn("그 줄 번호에 ID 가 없어 표에서 뺀 줄 1 (판정 전이라 지웠다. ID 를 지웠거나 줄이 밀렸거나 파일을 옮기거나 지웠다)", out)
+            self.assertNotIn("지금 자리로 옮겼다", out)                                # 파일이 바뀐 줄은 옮기지 않는다(후보가 다른 파일)
         finally:
             r.close()
 

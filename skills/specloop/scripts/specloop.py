@@ -1979,7 +1979,7 @@ def cmd_tc(prof: Profile, a) -> int:
             else:
                 write_utf8(d / TC, text)
                 print(f"  썼다: {d / TC}")
-    note = audit_note(prof)
+    note = audit_note(prof, cids, a.results)
     if note:
         print(note)
     return 0
@@ -2117,8 +2117,8 @@ def audit_key(r: dict) -> tuple[str, str]:
 
 
 def audit_gone(prof: Profile, sid: str, loc: str) -> bool:
-    """표의 줄이 가리키던 자리(file:line)에 그 Scenario ID 가 더는 없나. ID 를 지웠거나 파일이 없어졌거나 줄이 밀렸다
-    (줄이 밀렸으면 연결은 새 줄 번호로 살아 있을 수 있다: audit_now_at). 표 줄의 파일:줄 은 자동으로 바꾸지 않는다.
+    """표의 줄이 가리키던 자리(file:line)에 그 Scenario ID 가 더는 없나. ID 를 지웠거나 파일을 옮기거나 지웠거나 줄이 밀렸다.
+    줄이 밀렸고 같은 파일에 같은 시험이 하나뿐이면 audit_moves 가 새 자리로 옮긴다.
     연결은 줄 단위로 ID 를 찾아 잇는다(link_tests). 다른 change 의 표본은 이 호출에서 안 불렀어도 자리에 ID 가 있으면 살아 있다."""
     f, _, n = loc.rpartition(":")
     if not n.isdigit():
@@ -2127,34 +2127,107 @@ def audit_gone(prof: Profile, sid: str, loc: str) -> bool:
     return not (0 < int(n) <= len(lines) and has_id(lines[int(n) - 1], sid))
 
 
-def audit_now_at(pairs: dict, sid: str, loc: str) -> list[str]:
-    """줄이 밀린 표 줄(sid, loc)과 같은 파일에서 같은 Scenario 가 지금 연결된 자리들(이번에 부른 change 안의 연결만)."""
+def audit_now_at(groups: dict, sid: str, loc: str) -> list[str]:
+    """줄이 밀린 표 줄(sid, loc)과 같은 파일에서 같은 Scenario 가 지금 연결된 시험들의 자리(줄 번호순, 이번에 부른 change 안의 연결만)."""
     f = loc.rpartition(":")[0]
-    return sorted(l for s, l in pairs if s == sid and l != loc and l.rpartition(":")[0] == f)
+    return sorted((l for s, l in groups if s == sid and l.rpartition(":")[0] == f), key=lambda l: int(l.rpartition(":")[2]))
 
 
-def audit_row_line(pairs: dict, sid: str, loc: str) -> str:
-    now = audit_now_at(pairs, sid, loc)
-    return f"  {sid} `{loc}`" + (" → 같은 파일의 지금 연결 " + ", ".join(f"`{x}`" for x in now) if now else "")
+def audit_row_line(groups: dict, sid: str, loc: str, why: str = "") -> str:
+    now = audit_now_at(groups, sid, loc)
+    shown = ", ".join(f"`{x}`" for x in now[:3]) + (f" 외 {len(now) - 3}" if len(now) > 3 else "")
+    return f"  {sid} `{loc}`" + (f" → 같은 파일의 지금 연결 {shown}" if now else "") + (f" ({why})" if why and now else "")
+
+
+def audit_touched(r: dict) -> bool:
+    """사람이 손댄 줄: 판정을 적었거나, 기계가 채운 것이 아닌 메모가 있다."""
+    return bool(r.get("판정", "").strip()) or r.get("메모", "").strip() not in ("", AUDIT_AUTO_MEMO)
 
 
 def audit_dead(prof: Profile, r: dict) -> bool:
     """그 줄 번호에 ID 가 없고 사람이 손댄 것이 없는 줄(판정 칸이 비고 메모가 비었거나 기계가 채운 것). 이 줄만 표에서 뺀다. 판정했거나 메모를 적은 줄은 남긴다."""
-    return (not r.get("판정", "").strip() and r.get("메모", "").strip() in ("", AUDIT_AUTO_MEMO)
-            and audit_gone(prof, *audit_key(r)))
+    return not audit_touched(r) and audit_gone(prof, *audit_key(r))
+
+
+AUDIT_WHY = {"two": "후보가 둘 이상이라 안 옮겼다", "many": "같은 파일에 줄이 밀린 표 줄이 여럿이라 안 옮겼다",
+             "held": "새 자리가 이미 표에 있어 안 옮겼다"}
+
+
+def audit_moves(prof: Profile, rows: list[dict], groups: dict) -> tuple[dict[int, str], dict[int, str]]:
+    """줄이 밀린 표 줄(제보 31)을 새 자리로 옮길 수 있나. 표 줄의 파일:줄 에 ID 가 없고(audit_gone), 같은 파일에 같은 Scenario 의
+    지금 연결이 같은 시험 묶음(audit_groups) 하나뿐이고, 그 파일에서 밀린 표 줄도 그 Scenario 로 하나뿐이면 그 시험의 대표 자리로 옮긴다
+    (판정과 메모는 그대로). 근거는 ID 뿐이라 같은 ID 로 새로 쓴 시험도 옮겨질 수 있다: 알림에서 시험 내용이 바뀌었으면 다시 판정하라고 한다.
+    안 옮기는 때: 후보가 0 이나 둘 이상, 밀린 표 줄이 여럿(어느 줄이 그 시험인지 모른다), 새 자리를 다른 표 줄이 이미 잡고 있는데
+    옮길 줄이 판정 전이거나 그 줄에 판정이나 메모가 있다. 판정이나 메모가 있는 줄이 빈 줄이 잡은 자리로 가는 것은 옮기고, 같은 키가 된
+    두 줄은 audit_dedupe 가 빈 줄을 뺀다(판정이 안 사라진다).
+    반환: (옮길 {표 줄 위치: 새 file:line}, 안 옮긴 이유 {표 줄 위치: AUDIT_WHY 키}, 후보가 있었던 줄만)."""
+    keys = [audit_key(r) for r in rows]
+    stale = [i for i, k in enumerate(keys) if audit_gone(prof, *k)]
+    per_file: dict[tuple[str, str], set[str]] = {}
+    for i in stale:
+        per_file.setdefault((keys[i][0], keys[i][1].rpartition(":")[0]), set()).add(keys[i][1])
+    moves, why = {}, {}
+    for i in stale:
+        sid, loc = keys[i]
+        f = loc.rpartition(":")[0]
+        cands = [g for g in groups if g[0] == sid and g[1].rpartition(":")[0] == f]
+        if not cands:
+            continue
+        if len(cands) > 1:
+            why[i] = "two"
+        elif len(per_file[(sid, f)]) > 1:
+            why[i] = "many"
+        else:
+            locs = groups[cands[0]]
+            held = [j for j, k in enumerate(keys) if j != i and k[0] == sid and k[1] in locs]
+            if held and (not audit_touched(rows[i]) or any(audit_touched(rows[j]) for j in held)):
+                why[i] = "held"
+            else:
+                moves[i] = cands[0][1]
+    return moves, why
+
+
+def audit_dedupe(entries: list[tuple[tuple[str, str], dict]]) -> tuple[list[tuple[tuple[str, str], dict]], int, int]:
+    """같은 키(Scenario, 파일:줄) 줄이 둘 이상이면 줄인다(리뷰 6회차 1-1: 손으로 고친 표, 옮긴 줄이 빈 줄과 겹침). 사람이 손댄 줄(판정이나 메모)은
+    버리지 않고 빈 줄만 뺀다. 손댄 줄이 없으면 첫 줄만 남긴다. 손댄 줄이 서로 다르면 모두 남긴다(어느 쪽이 맞는지는 사람이 본다).
+    반환: (줄인 줄들, 뺀 줄 수, 판정이나 메모가 서로 다른데 모두 남은 키 수)."""
+    by: dict[tuple[str, str], list[dict]] = {}
+    for k, r in entries:
+        by.setdefault(k, []).append(r)
+    out, seen, dropped, both = [], set(), 0, 0
+    for k, _ in entries:
+        if k in seen:
+            continue
+        seen.add(k)
+        grp = by[k]
+        touched = [r for r in grp if audit_touched(r)]
+        kept: list[dict] = []
+        for r in (touched or grp[:1]):
+            if not any((r.get("판정", ""), r.get("메모", "")) == (x.get("판정", ""), x.get("메모", "")) for x in kept):
+                kept.append(r)
+        dropped += len(grp) - len(kept)
+        both += len(kept) > 1
+        out += [(k, r) for r in kept]
+    return out, dropped, both
 
 
 def cmd_audit(prof: Profile, cids: list[str], n: int, seed: int | None, results: list[str] | None) -> int:
     out = prof.root / ".specloop" / AUDIT
     old = parse_table(read_text(out) or "", "표본") if out.exists() else []
-    dead = [audit_key(r) for r in old if audit_dead(prof, r)]
-    keep = {audit_key(r): r for r in old if audit_key(r) not in dead}
     pairs = audit_pairs(prof, cids, results)
     groups = audit_groups(prof, pairs)                            # 같은 시험 안의 ID 줄은 한 쌍
-    fresh = sorted(k for k, locs in groups.items() if not any((k[0], l) in keep for l in locs))     # 표에 그 시험의 줄이 하나라도 있으면 새로 안 뽑는다
+    moves, why = audit_moves(prof, old, groups)                   # 줄이 밀려 후보가 하나뿐인 표 줄은 새 자리로 옮긴다(판정과 메모는 그대로)
+    moved = [(audit_key(r)[0], audit_key(r)[1], moves[i]) for i, r in enumerate(old) if i in moves]
+    why_by = {audit_key(old[i]): AUDIT_WHY[w] for i, w in why.items()}
+    entries = [((audit_key(r)[0], moves.get(i) or audit_key(r)[1]), r) for i, r in enumerate(old)]
+    entries, twins, differ = audit_dedupe(entries)                # 같은 키 두 줄이면 판정한 줄을 버리지 않는다
+    dead = [k for k, r in entries if not audit_touched(r) and audit_gone(prof, *k)]
+    keep = [(k, r) for k, r in entries if k not in dead]
+    keep_keys = {k for k, _ in keep}
+    fresh = sorted(k for k, locs in groups.items() if not any((k[0], l) in keep_keys for l in locs))     # 표에 그 시험의 줄이 하나라도 있으면 새로 안 뽑는다
     pick = random.Random(seed).sample(fresh, min(n, len(fresh)))
     bare = {k for k in groups if not test_asserts(prof, k[1])}    # 단정 줄이 안 보이는 연결 (다른 시험을 가리키는 주석 등)
-    rows = list(keep.items()) + [(k, {"판정": "", "메모": AUDIT_AUTO_MEMO if k in bare else ""}) for k in sorted(pick)]
+    rows = keep + [(k, {"판정": "", "메모": AUDIT_AUTO_MEMO if k in bare else ""}) for k in sorted(pick)]
     lines = ["# 표본 감사 — Scenario 「그러면」 ↔ 테스트 단정", "",
              f"`specloop tc --audit` 가 연결된 (Scenario, 테스트) 쌍에서 뽑았다. 판정 칸에 {' · '.join(AUDIT_VERDICTS)} 중 하나를 적는다.",
              "약함: 그러면 절 일부만 확인(「그리고」 누락), 부재만 확인, mock 호출만 확인 등. 다음 `tc`·`check` 가 이 표를 센다.",
@@ -2176,8 +2249,8 @@ def cmd_audit(prof: Profile, cids: list[str], n: int, seed: int | None, results:
     print(f"표본 감사: {out} · 새 표본 {len(pick)} (연결 쌍 {len(groups)} · 이미 표에 {len(keep)})")
     if len(groups) != len(pairs):
         print(f"같은 시험 안의 ID 줄은 한 쌍으로 센다(ID 를 적은 줄 {len(pairs)} → 쌍 {len(groups)}).")
-    twice = [(k[0], [l for l in locs if (k[0], l) in keep]) for k, locs in sorted(groups.items())
-             if sum((k[0], l) in keep for l in locs) > 1]
+    twice = [(k[0], [l for l in locs if (k[0], l) in keep_keys]) for k, locs in sorted(groups.items())
+             if sum((k[0], l) in keep_keys for l in locs) > 1]
     if twice:                                                     # 옛 판이 한 시험을 줄마다 뽑아 표에 올린 것: 지우지 않고 알린다
         print(f"표에 같은 시험의 ID 줄이 따로 올라 있는 것 {len(twice)}쌍(옛 판이 줄마다 뽑았다). 지우지 않았고 집계에는 줄마다 센다. 판정은 같게 적는다:")
         for sid, locs in twice[:10]:
@@ -2188,17 +2261,34 @@ def cmd_audit(prof: Profile, cids: list[str], n: int, seed: int | None, results:
         print(f"이미 있는 표 {len(keep)}줄에 새 표본 {len(pick)}쌍을 더했다(`--audit` 은 부를 때마다 더한다). "
               "집계만 볼 때는 `tc --change <id>` 만 부르고, 새 표본 없이 표만 정리할 때는 `--audit 0` 을 쓴다. "
               "원치 않으면 표에서 새 줄을 지운다.")
+    if moved:
+        print(f"줄이 밀린 표 줄 {len(moved)} 의 파일:줄 을 지금 자리로 옮겼다(같은 파일에 같은 Scenario 의 시험이 하나뿐이라 판정과 메모는 그대로 뒀다). "
+              "ID 로만 짝지은 것이라 그 시험 내용이 바뀌었으면 그 줄은 다시 판정한다:")
+        for sid, old_loc, new_loc in moved[:10]:
+            print(f"  {sid} `{old_loc}` → `{new_loc}` (새 ID 줄 `{id_line(prof, new_loc)[:100]}`)")
+        if len(moved) > 10:
+            print(f"  … 외 {len(moved) - 10}")
+    if twins:
+        print(f"같은 표본이 표에 두 줄 이상 올라 있어 판정이나 메모가 있는 줄만 남겼다 {twins}(옮긴 줄이 같은 자리의 빈 줄과 겹쳤거나 `파일:줄` 을 손으로 고친 표)."
+              + (f" 판정이나 메모가 서로 다른 두 줄이 모두 남았다 {differ}: 어느 쪽이 맞는지 보고 한 줄을 지운다(집계에는 둘 다 센다)." if differ else ""))
+    elif differ:
+        print(f"판정이 서로 다른 두 줄이 모두 남았다 {differ}: 같은 시험의 같은 자리가 표에 두 줄이니 어느 쪽이 맞는지 보고 한 줄을 지운다(집계에는 둘 다 센다).")
     if dead:
-        print(f"그 줄 번호에 ID 가 없어 표에서 뺀 줄 {len(dead)} (판정 전이라 지웠다. ID 를 지웠거나 줄이 밀렸다):")
+        print(f"그 줄 번호에 ID 가 없어 표에서 뺀 줄 {len(dead)} (판정 전이라 지웠다. ID 를 지웠거나 줄이 밀렸거나 파일을 옮기거나 지웠다):")
         for sid, loc in dead[:10]:
-            print(audit_row_line(pairs, sid, loc))
+            print(audit_row_line(groups, sid, loc, why_by.get((sid, loc), "")))
         if len(dead) > 10:
             print(f"  … 외 {len(dead) - 10}")
-    kept_gone = [k for k in keep if k not in pairs and audit_gone(prof, *k)]
+    kept_gone = [k for k, _ in keep if k not in pairs and audit_gone(prof, *k)]
     if kept_gone:
         print(f"그 줄 번호에 ID 가 없는 줄 {len(kept_gone)} 은 판정했거나 메모를 적은 것이라 표에 남겼다(집계에는 그대로 센다).")
-        for sid, loc in [k for k in kept_gone if audit_now_at(pairs, *k)][:10]:     # 줄이 밀렸으면 새 자리로 판정을 옮겨 적는다
-            print(audit_row_line(pairs, sid, loc))
+        shown = [k for k in kept_gone if audit_now_at(groups, *k)]       # 같은 파일에 지금 연결이 있는 줄만: 줄이 밀린 것일 수 있다
+        for sid, loc in shown[:10]:
+            print(audit_row_line(groups, sid, loc, why_by.get((sid, loc), "")))
+        if len(shown) > 10:
+            print(f"  … 외 {len(shown) - 10}")
+        if shown:
+            print("  같은 시험이 맞으면 표 줄의 `파일:줄` 을 그 자리로 고친다(같은 자리가 표에 두 줄이 되면 다음 `--audit` 이 판정한 줄을 남긴다).")
     if bare:
         print(f"단정 줄이 안 보이는 연결 {len(bare)} (표본 밖 포함) — ID 가 다른 시험을 가리키는 주석에만 있으면"
               " 그 주석에서 ID 를 지운다(지우기 전까지 이 파일도 그 Scenario 의 시험으로 이어진다). 표본에 있으면"
@@ -2230,14 +2320,18 @@ def audit_ignore_note(prof: Profile) -> str:
             f"`.gitignore` 에 `{rel}` 한 줄을 넣는다(집계는 review.md 「보고」에 한 줄로 남는다).")
 
 
-def audit_note(prof: Profile) -> str:
+def audit_note(prof: Profile, cids: list[str] | None = None, results: list[str] | None = None) -> str:
+    """표본 감사 집계 한 줄(파일은 안 건드린다). cids 가 있고 줄 번호에 ID 없는 줄이 있으면 그 change 의 연결로 옮길 수 있는 줄을 가린다(audit_moves)."""
     p = prof.root / ".specloop" / AUDIT
     if not p.exists():
         return ""
     all_rows = parse_table(read_text(p) or "", "표본")
     if not all_rows:
         return ""
-    rows = [r for r in all_rows if not audit_dead(prof, r)]      # 그 줄 번호에 ID 가 없는 판정 전 줄은 「판정 안 한 것」에 세지 않는다
+    moves: dict[int, str] = {}
+    if cids and any(audit_gone(prof, *audit_key(r)) for r in all_rows):
+        moves, _ = audit_moves(prof, all_rows, audit_groups(prof, audit_pairs(prof, cids, results)))
+    rows = [r for i, r in enumerate(all_rows) if i in moves or not audit_dead(prof, r)]      # 그 줄 번호에 ID 가 없는 판정 전 줄은 「판정 안 한 것」에 세지 않는다(옮길 수 있는 줄은 센다)
     gone = len(all_rows) - len(rows)
     got = {v: sum(1 for r in rows if r.get("판정", "").strip() == v) for v in AUDIT_VERDICTS}
     done = sum(got.values())
@@ -2245,7 +2339,8 @@ def audit_note(prof: Profile) -> str:
     rate = f" — 맞음이 아닌 비율 {round(100 * bad / done)}%" if done else ""
     return (f"표본 감사 {len(rows)} · 판정 {done} (" + " · ".join(f"{k} {v}" for k, v in got.items()) + f"){rate}"
             + (f" · 판정 안 한 것 {len(rows) - done}" if len(rows) > done else "")
-            + (f" · 줄 번호에 ID 없음 {gone} (판정 전, 지웠거나 줄이 밀렸다. 다음 `--audit` 이 표에서 뺀다)" if gone else "")
+            + (f" · 옮길 수 있음 {len(moves)} (줄이 밀렸고 같은 파일에 같은 시험이 하나뿐이다. 다음 `--audit` 이 새 자리로 옮긴다)" if moves else "")
+            + (f" · 줄 번호에 ID 없음 {gone} (판정 전, ID 를 지웠거나 줄이 밀렸거나 파일을 옮기거나 지웠다. 다음 `--audit` 이 표에서 뺀다)" if gone else "")
             + " — 「통과」는 ID 연결 + 실행 통과일 뿐, 그 Scenario 를 검증하는지는 이 표가 본다")
 
 
@@ -2464,7 +2559,7 @@ def cmd_check(prof: Profile, a) -> int:
           + (f" · 테스트 없이 사람 확인 {count['human']}" if count.get("human") else "") + " |")
     print(f"Scenario {len(rows)}개 · 동작 파일 변경 {len(beh)} · 결과 testcase {count['cases']}"
           + (f" · 합치거나 없앤 기획 Scenario {count['merged']} 뺌" if count.get("merged") else ""))
-    note = audit_note(prof)
+    note = audit_note(prof, [c for c in cids if change_dir(prof, c)[0] is not None], a.results)
     if note:
         print(note)
     for w in warns:

@@ -2282,9 +2282,11 @@ def audit_moves(prof: Profile, rows: list[dict], groups: dict) -> tuple[dict[int
     """줄이 밀린 표 줄(제보 31)을 새 자리로 옮길 수 있나. 표 줄의 파일:줄 에 ID 가 없고(audit_gone), 같은 파일에 같은 Scenario 의
     지금 연결이 같은 시험 묶음(audit_groups) 하나뿐이고, 그 파일에서 밀린 표 줄도 그 Scenario 로 하나뿐이면 그 시험의 대표 자리로 옮긴다
     (판정과 메모는 그대로). 근거는 ID 뿐이라 같은 ID 로 새로 쓴 시험도 옮겨질 수 있다: 알림에서 시험 내용이 바뀌었으면 다시 판정하라고 한다.
-    안 옮기는 때: 후보가 0 이나 둘 이상, 밀린 표 줄이 여럿(어느 줄이 그 시험인지 모른다), 새 자리를 다른 표 줄이 이미 잡고 있는데
-    옮길 줄이 판정 전이거나 그 줄에 판정이나 메모가 있다. 판정이나 메모가 있는 줄이 빈 줄이 잡은 자리로 가는 것은 옮기고, 같은 키가 된
-    두 줄은 audit_dedupe 가 빈 줄을 뺀다(판정이 안 사라진다).
+    안 옮기는 때: 후보가 0 이나 둘 이상, 밀린 표 줄이 여럿(어느 줄이 그 시험인지 모른다), 새 자리를 다른 표 줄이 이미 잡고 있다.
+    잡은 줄이 빈 줄이어도, 옮길 줄에 판정이나 메모가 있어도 안 옮긴다(리뷰 7회차 1-1: 같은 파일의 같은 ID 시험 둘 중 하나의 ID 만 지우면
+    그 줄의 판정이 다른 시험의 빈 줄 자리로 옮겨 가 한 번도 판정 안 한 시험이 「맞음」이 된다). 옮기기가 새 표본 뽑기보다 먼저 돌아
+    밀린 시험의 빈 줄이 새로 생기지 않으니, 옛 판이 만든 표(같은 시험이 빈 줄로 따로 올라 있다)는 사람이 `파일:줄` 을 고치면
+    audit_dedupe 가 판정한 줄을 남기고 빈 줄만 뺀다.
     반환: (옮길 {표 줄 위치: 새 file:line}, 안 옮긴 이유 {표 줄 위치: AUDIT_WHY 키}, 후보가 있었던 줄만)."""
     keys = [audit_key(r) for r in rows]
     stale = [i for i, k in enumerate(keys) if audit_gone(prof, *k)]
@@ -2304,8 +2306,7 @@ def audit_moves(prof: Profile, rows: list[dict], groups: dict) -> tuple[dict[int
             why[i] = "many"
         else:
             locs = groups[cands[0]]
-            held = [j for j, k in enumerate(keys) if j != i and k[0] == sid and k[1] in locs]
-            if held and (not audit_touched(rows[i]) or any(audit_touched(rows[j]) for j in held)):
+            if any(j != i and k[0] == sid and k[1] in locs for j, k in enumerate(keys)):      # 새 자리를 다른 표 줄이 이미 잡고 있다
                 why[i] = "held"
             else:
                 moves[i] = cands[0][1]
@@ -2313,7 +2314,7 @@ def audit_moves(prof: Profile, rows: list[dict], groups: dict) -> tuple[dict[int
 
 
 def audit_dedupe(entries: list[tuple[tuple[str, str], dict]]) -> tuple[list[tuple[tuple[str, str], dict]], int, int]:
-    """같은 키(Scenario, 파일:줄) 줄이 둘 이상이면 줄인다(리뷰 6회차 1-1: 손으로 고친 표, 옮긴 줄이 빈 줄과 겹침). 사람이 손댄 줄(판정이나 메모)은
+    """같은 키(Scenario, 파일:줄) 줄이 둘 이상이면 줄인다(리뷰 6회차 1-1: 손으로 고친 표, 옛 판이 만든 표의 빈 줄). 사람이 손댄 줄(판정이나 메모)은
     버리지 않고 빈 줄만 뺀다. 손댄 줄이 없으면 첫 줄만 남긴다. 손댄 줄이 서로 다르면 모두 남긴다(어느 쪽이 맞는지는 사람이 본다).
     반환: (줄인 줄들, 뺀 줄 수, 판정이나 메모가 서로 다른데 모두 남은 키 수)."""
     by: dict[tuple[str, str], list[dict]] = {}
@@ -2394,7 +2395,7 @@ def cmd_audit(prof: Profile, cids: list[str], n: int, seed: int | None, results:
         if len(moved) > 10:
             print(f"  … 외 {len(moved) - 10}")
     if twins:
-        print(f"같은 표본이 표에 두 줄 이상 올라 있어 판정이나 메모가 있는 줄만 남겼다 {twins}(옮긴 줄이 같은 자리의 빈 줄과 겹쳤거나 `파일:줄` 을 손으로 고친 표)."
+        print(f"같은 표본이 표에 두 줄 이상 올라 있어 판정이나 메모가 있는 줄만 남겼다 {twins}(옛 판이 만든 표이거나 `파일:줄` 을 손으로 고친 표)."
               + (f" 판정이나 메모가 서로 다른 두 줄이 모두 남았다 {differ}: 어느 쪽이 맞는지 보고 한 줄을 지운다(집계에는 둘 다 센다)." if differ else ""))
     elif differ:
         print(f"판정이 서로 다른 두 줄이 모두 남았다 {differ}: 같은 시험의 같은 자리가 표에 두 줄이니 어느 쪽이 맞는지 보고 한 줄을 지운다(집계에는 둘 다 센다).")

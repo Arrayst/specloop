@@ -64,6 +64,7 @@ specloop.py asm [--change ID]               코드 속 TODO(ASM) ↔ loop.md 가
 specloop.py tc [--change ID] [--results GLOB…] [--write] [--scaffold] [--stamp ID…] [--audit [N] [--seed S]]
                                             Scenario ↔ TC 문서 ↔ 테스트 ↔ 결과 표, tc.md 생성
                                             --scaffold TC 문서 뼈대(있는 문서는 「# 스펙」 주석만 갱신) · --stamp 다시 맞춘 TC 문서에 스펙 지문
+                                            --audit [N] 표본 N쌍(기본 10)을 호출마다 더한다. 집계만 볼 때는 tc 만, 새 표본 없이 표만 정리는 --audit 0
 specloop.py check [--base REF] [--change ID] [--results GLOB…] [--stage build|merge]
                                             CI 관문 3개(아카이브 누락 · 스펙 없는 동작 변경 · 시나리오 실행)
 specloop.py render-plan [--write]           기획 문서 <!-- SPEC:AUTO … --> 절을 스펙에서 다시 생성

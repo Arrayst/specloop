@@ -1419,6 +1419,130 @@ class AuditTest(unittest.TestCase):
         finally:
             r.close()
 
+    AUDIT_FILE = ".specloop/tc-audit.md"
+    LOCK_ROW = "| SCN-AUTH-0001 | `server/src/test/LockTest.java:2` |"
+    SPEC_ROW = "| SCN-AUTH-0001 | `server/src/test/web/lock.spec.js:1` |"
+
+    def _two_links_repo(self) -> "Repo":
+        """LockTest 가 진짜 단정으로 잇고, web/lock.spec.js 는 머리 주석에 ID 를 적어 이어진 두 번째 시험. 연결 쌍 2."""
+        r = Repo()
+        r.change()
+        r.write("server/src/test/LockTest.java",
+                '@Test\nvoid lock() { // SCN-AUTH-0001\n  login(5);\n  assertThat(locked()).isTrue();\n}\n')
+        r.write("server/src/test/web/lock.spec.js",
+                "// 서버가 잠금을 맡는다(LockTest SCN-AUTH-0001)\ntest('잠금 화면', async () => {\n  await expect(a).toBe(1);\n});\n")
+        r.junit(("SCN-AUTH-0001", "pass"))
+        return r
+
+    def _judge(self, r: "Repo", **verdicts: str) -> None:
+        """LOCK, SPEC 키로 판정 칸을 채운다."""
+        doc = r.read(self.AUDIT_FILE)
+        for key, verdict in verdicts.items():
+            row = {"LOCK": self.LOCK_ROW, "SPEC": self.SPEC_ROW}[key]
+            assert f"{row}  |" in doc, doc
+            doc = doc.replace(f"{row}  |", f"{row} {verdict} |", 1)
+        r.write(self.AUDIT_FILE, doc)
+
+    def _drop_spec_id(self, r: "Repo") -> None:
+        """시험 머리 주석에서 Scenario ID 를 지운다(제보 28)."""
+        r.write("server/src/test/web/lock.spec.js",
+                "// 서버가 잠금을 맡는다(LockTest)\ntest('잠금 화면', async () => {\n  await expect(a).toBe(1);\n});\n")
+
+    def test_audit_drops_unjudged_rows_whose_link_is_gone(self):
+        """ID 를 지워 연결이 없어진 줄은 판정 전이면 표에서 빠진다(빈 항목이 「판정 안 한 것」에 남지 않는다)."""
+        r = self._two_links_repo()
+        try:
+            r.run("tc", "--change", "add-login-lock", "--audit", "9", "--seed", "1")
+            self._judge(r, LOCK="맞음")
+            self._drop_spec_id(r)
+            out = r.run("tc", "--change", "add-login-lock", "--audit", "0").stdout
+            table = r.read(self.AUDIT_FILE).split("## 내용")[0]
+            self.assertIn(self.LOCK_ROW + " 맞음 |", table)
+            self.assertNotIn("lock.spec.js:1", table)
+            self.assertNotIn("lock.spec.js:1", r.read(self.AUDIT_FILE))          # 내용 절에도 빈 항목이 없다
+            self.assertIn("연결이 없어져 표에서 뺀 줄 1", out)
+            self.assertIn("표본 감사 1 · 판정 1 (맞음 1", out)
+            self.assertNotIn("판정 안 한 것", out)
+        finally:
+            r.close()
+
+    def test_audit_keeps_judged_rows_whose_link_is_gone(self):
+        """판정한 줄은 연결이 없어져도 지우지 않는다. 집계에도 그대로 세고, 내용 절에 연결 없음을 적는다."""
+        r = self._two_links_repo()
+        try:
+            r.run("tc", "--change", "add-login-lock", "--audit", "9", "--seed", "1")
+            self._judge(r, LOCK="맞음", SPEC="틀린 연결")
+            self._drop_spec_id(r)
+            out = r.run("tc", "--change", "add-login-lock", "--audit", "0").stdout
+            doc = r.read(self.AUDIT_FILE)
+            self.assertIn(self.SPEC_ROW + " 틀린 연결 |", doc.split("## 내용")[0])
+            self.assertIn("### SCN-AUTH-0001 — `server/src/test/web/lock.spec.js:1` (지금은 연결 없음)", doc)
+            self.assertIn("표본 감사 2 · 판정 2 (맞음 1 · 약함 0 · 틀린 연결 1", out)
+            self.assertNotIn("표에서 뺀 줄", out)
+        finally:
+            r.close()
+
+    def test_audit_note_sets_aside_unjudged_rows_whose_link_is_gone(self):
+        """`--audit` 을 다시 부르기 전에도 tc, check 의 집계가 연결 없는 판정 전 줄을 「판정 안 한 것」에 세지 않는다."""
+        r = self._two_links_repo()
+        try:
+            r.run("tc", "--change", "add-login-lock", "--audit", "9", "--seed", "1")
+            self._judge(r, LOCK="약함")
+            self._drop_spec_id(r)
+            before = r.read(self.AUDIT_FILE)
+            for cmd in (("tc", "--change", "add-login-lock"), ("check", "--change", "add-login-lock")):
+                out = r.run(*cmd).stdout
+                self.assertIn("표본 감사 1 · 판정 1 (맞음 0 · 약함 1", out)
+                self.assertIn("연결 없음 1", out)
+                self.assertNotIn("판정 안 한 것", out)
+            self.assertEqual(before, r.read(self.AUDIT_FILE))                       # 집계만 읽고 파일은 안 건드린다
+        finally:
+            r.close()
+
+    def test_audit_keeps_rows_of_other_changes_whose_link_is_alive(self):
+        """표는 저장소에 하나라 다른 change 의 표본이 들어 있다. 그 change 를 안 부른 호출이 그 줄을 「연결 없음」으로 빼면 안 된다."""
+        r = self._two_links_repo()
+        try:
+            d = "openspec/changes/other-change"
+            r.write(f"{d}/proposal.md", PROPOSAL)
+            r.write(f"{d}/tasks.md", TASKS)
+            r.write(f"{d}/specs/auth/spec.md", DELTA.replace("SCN-AUTH-0001", "SCN-OTH-0001").replace("SCN-AUTH-0002", "SCN-OTH-0002"))
+            res = r.run("new", "other-change", "--title", "다른 것", "--ref", "PROJ-2")
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            r.write("server/src/test/OtherTest.java",
+                    '@Test\nvoid other() { // SCN-OTH-0001\n  assertThat(x()).isTrue();\n}\n')
+            r.junit(("SCN-AUTH-0001", "pass"), ("SCN-OTH-0001", "pass"))
+            r.run("tc", "--change", "other-change", "--audit", "9", "--seed", "1")
+            out = r.run("tc", "--change", "add-login-lock", "--audit", "0").stdout
+            self.assertIn("| SCN-OTH-0001 | `server/src/test/OtherTest.java:2` |", r.read(self.AUDIT_FILE).split("## 내용")[0])
+            self.assertNotIn("연결이 없어져", out)
+            self.assertNotIn("연결 없음", out)
+        finally:
+            r.close()
+
+    def test_audit_zero_adds_no_sample_and_bare_audit_says_it_adds(self):
+        """`--audit 0` 은 새 표본 없이 표만 정리하고 집계를 보인다. N 없는 `--audit` 이 표에 더할 때는 더했다고, 집계만 보는 길을 알린다."""
+        r = self._two_links_repo()
+        try:
+            r.run("tc", "--change", "add-login-lock", "--audit", "1", "--seed", "1")
+            rows = [l for l in r.read(self.AUDIT_FILE).split("## 내용")[0].splitlines() if l.startswith("| SCN-")]
+            self.assertEqual(len(rows), 1)
+            self._judge(r, **{("LOCK" if "LockTest" in rows[0] else "SPEC"): "맞음"})
+            out = r.run("tc", "--change", "add-login-lock", "--audit", "0").stdout
+            self.assertIn("새 표본 0 (연결 쌍 2 · 이미 표에 1)", out)
+            self.assertIn("표본 감사 1 · 판정 1", out)
+            self.assertNotIn("더했다", out)                                          # 더한 것이 없으면 안내도 없다
+            out = r.run("tc", "--change", "add-login-lock", "--audit").stdout
+            self.assertIn("새 표본 1 (연결 쌍 2 · 이미 표에 1)", out)
+            self.assertIn("이미 있는 표 1줄에 새 표본 1쌍을 더했다", out)
+            self.assertIn("집계만 볼 때는 `tc --change <id>`", out)
+            self.assertIn("표만 정리할 때는 `--audit 0`", out)
+            out = r.run("tc", "--change", "add-login-lock").stdout                   # 집계만: 새 표본이 없다
+            self.assertIn("표본 감사 2 · 판정 1", out)
+            self.assertEqual(len([l for l in r.read(self.AUDIT_FILE).split("## 내용")[0].splitlines() if l.startswith("| SCN-")]), 2)
+        finally:
+            r.close()
+
     AUDIT_NOTE = "커밋하지 않는 작업 파일"
 
     def _audit_repo(self) -> "Repo":

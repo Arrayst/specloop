@@ -1928,8 +1928,9 @@ def cmd_tc(prof: Profile, a) -> int:
             else:
                 write_utf8(d / TC, text)
                 print(f"  썼다: {d / TC}")
-    if audit_note(prof):
-        print(audit_note(prof))
+    note = audit_note(prof)
+    if note:
+        print(note)
     return 0
 
 
@@ -2001,26 +2002,51 @@ def audit_pairs(prof: Profile, cids: list[str], results: list[str] | None) -> di
     return pairs
 
 
+AUDIT_AUTO_MEMO = "단정 줄 없음"       # 표본을 뽑을 때 기계가 채우는 메모. 사람이 쓴 것이 아니다
+
+
+def audit_key(r: dict) -> tuple[str, str]:
+    return r.get("Scenario", ""), r.get("테스트", "").strip("`")
+
+
+def audit_gone(prof: Profile, sid: str, loc: str) -> bool:
+    """표의 줄이 가리키던 자리(file:line)에 그 Scenario ID 가 더는 없나. ID 를 지웠거나 파일이 없어졌거나 줄이 밀렸다.
+    연결은 줄 단위로 ID 를 찾아 잇는다(link_tests). 다른 change 의 표본은 이 호출에서 안 불렀어도 자리에 ID 가 있으면 살아 있다."""
+    f, _, n = loc.rpartition(":")
+    if not n.isdigit():
+        return False
+    lines = (read_text(prof.root / f) or "").split("\n")
+    return not (0 < int(n) <= len(lines) and has_id(lines[int(n) - 1], sid))
+
+
+def audit_dead(prof: Profile, r: dict) -> bool:
+    """연결이 없어졌고 사람이 손댄 것이 없는 줄(판정 칸이 비고 메모가 비었거나 기계가 채운 것). 이 줄만 표에서 뺀다. 판정한 줄은 남긴다."""
+    return (not r.get("판정", "").strip() and r.get("메모", "").strip() in ("", AUDIT_AUTO_MEMO)
+            and audit_gone(prof, *audit_key(r)))
+
+
 def cmd_audit(prof: Profile, cids: list[str], n: int, seed: int | None, results: list[str] | None) -> int:
     out = prof.root / ".specloop" / AUDIT
     old = parse_table(read_text(out) or "", "표본") if out.exists() else []
-    keep = {(r.get("Scenario", ""), r.get("테스트", "").strip("`")): r for r in old}
+    dead = [audit_key(r) for r in old if audit_dead(prof, r)]
+    keep = {audit_key(r): r for r in old if audit_key(r) not in dead}
     pairs = audit_pairs(prof, cids, results)
     fresh = sorted(k for k in pairs if k not in keep)
     pick = random.Random(seed).sample(fresh, min(n, len(fresh)))
     bare = {k for k in pairs if not test_asserts(prof, k[1])}     # 단정 줄이 안 보이는 연결 (다른 시험을 가리키는 주석 등)
-    rows = list(keep.items()) + [(k, {"판정": "", "메모": "단정 줄 없음" if k in bare else ""}) for k in sorted(pick)]
+    rows = list(keep.items()) + [(k, {"판정": "", "메모": AUDIT_AUTO_MEMO if k in bare else ""}) for k in sorted(pick)]
     lines = ["# 표본 감사 — Scenario 「그러면」 ↔ 테스트 단정", "",
              f"`specloop tc --audit` 가 연결된 (Scenario, 테스트) 쌍에서 뽑았다. 판정 칸에 {' · '.join(AUDIT_VERDICTS)} 중 하나를 적는다.",
              "약함: 그러면 절 일부만 확인(「그리고」 누락), 부재만 확인, mock 호출만 확인 등. 다음 `tc`·`check` 가 이 표를 센다.",
-             "다시 돌리면 판정한 줄은 그대로 두고 새 표본만 더한다.", "",
+             "다시 돌리면 판정한 줄은 그대로 두고 새 표본만 더한다(집계만 볼 때는 `tc` 만, 새 표본 없이 표만 정리할 때는 `--audit 0`).", "",
              "## 표본", "", "| Scenario | 테스트 | 판정 | 메모 |", "|---|---|---|---|"]
     for (sid, loc), r in rows:
         lines.append(f"| {sid} | `{loc}` | {r.get('판정', '')} | {r.get('메모', '')} |")
     lines += ["", "## 내용", ""]
     for (sid, loc), _ in rows:
         pr = pairs.get((sid, loc))
-        lines.append(f"### {sid} — `{loc}`" + (f" ({pr['change']} · {pr['result']})" if pr else " (지금은 연결 없음)"))
+        lines.append(f"### {sid} — `{loc}`" + (f" ({pr['change']} · {pr['result']})" if pr else
+                                                  " (지금은 연결 없음)" if audit_gone(prof, sid, loc) else " (이번에 부른 change 밖)"))
         if pr:
             lines.append(f"ID 를 적은 줄: `{id_line(prof, loc)}`")
             lines += ["그러면:"] + [f"- {x}" for x in pr["thens"] or ["(스펙 본문에 THEN 없음)"]]
@@ -2028,6 +2054,18 @@ def cmd_audit(prof: Profile, cids: list[str], n: int, seed: int | None, results:
         lines.append("")
     write_utf8(out, "\n".join(lines))
     print(f"표본 감사: {out} · 새 표본 {len(pick)} (연결 쌍 {len(pairs)} · 이미 표에 {len(keep)})")
+    if keep and pick:
+        print(f"이미 있는 표 {len(keep)}줄에 새 표본 {len(pick)}쌍을 더했다(`--audit` 은 부를 때마다 더한다). "
+              "집계만 볼 때는 `tc --change <id>` 만 부르고, 새 표본 없이 표만 정리할 때는 `--audit 0` 을 쓴다.")
+    if dead:
+        print(f"연결이 없어져 표에서 뺀 줄 {len(dead)} (판정 전이라 지웠다):")
+        for sid, loc in dead[:10]:
+            print(f"  {sid} `{loc}`")
+        if len(dead) > 10:
+            print(f"  … 외 {len(dead) - 10}")
+    kept_gone = [k for k in keep if k not in pairs and audit_gone(prof, *k)]
+    if kept_gone:
+        print(f"연결이 없는 줄 {len(kept_gone)} 은 판정한 것이라 표에 남겼다(집계에는 그대로 센다).")
     if bare:
         print(f"단정 줄이 안 보이는 연결 {len(bare)} (표본 밖 포함) — ID 가 다른 시험을 가리키는 주석에만 있으면"
               " 그 주석에서 ID 를 지운다(지우기 전까지 이 파일도 그 Scenario 의 시험으로 이어진다). 표본에 있으면"
@@ -2063,15 +2101,18 @@ def audit_note(prof: Profile) -> str:
     p = prof.root / ".specloop" / AUDIT
     if not p.exists():
         return ""
-    rows = parse_table(read_text(p) or "", "표본")
+    all_rows = parse_table(read_text(p) or "", "표본")
+    if not all_rows:
+        return ""
+    rows = [r for r in all_rows if not audit_dead(prof, r)]      # 연결이 없어진 판정 전 줄은 「판정 안 한 것」에 세지 않는다
+    gone = len(all_rows) - len(rows)
     got = {v: sum(1 for r in rows if r.get("판정", "").strip() == v) for v in AUDIT_VERDICTS}
     done = sum(got.values())
-    if not rows:
-        return ""
     bad = done - got["맞음"]
     rate = f" — 맞음이 아닌 비율 {round(100 * bad / done)}%" if done else ""
     return (f"표본 감사 {len(rows)} · 판정 {done} (" + " · ".join(f"{k} {v}" for k, v in got.items()) + f"){rate}"
             + (f" · 판정 안 한 것 {len(rows) - done}" if len(rows) > done else "")
+            + (f" · 연결 없음 {gone} (판정 전, 다음 `--audit` 이 표에서 뺀다)" if gone else "")
             + " — 「통과」는 ID 연결 + 실행 통과일 뿐, 그 Scenario 를 검증하는지는 이 표가 본다")
 
 
@@ -2290,8 +2331,9 @@ def cmd_check(prof: Profile, a) -> int:
           + (f" · 테스트 없이 사람 확인 {count['human']}" if count.get("human") else "") + " |")
     print(f"Scenario {len(rows)}개 · 동작 파일 변경 {len(beh)} · 결과 testcase {count['cases']}"
           + (f" · 합치거나 없앤 기획 Scenario {count['merged']} 뺌" if count.get("merged") else ""))
-    if audit_note(prof):
-        print(audit_note(prof))
+    note = audit_note(prof)
+    if note:
+        print(note)
     for w in warns:
         print(f"주의: {w}")
     for e in errors:
@@ -2722,7 +2764,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--scaffold", action="store_true", help="TC 문서(tc/<ID>.feature)가 필요한데 없는 Scenario 에 뼈대. 이미 있는 TC 문서는 「# 스펙」 주석만 지금 스펙으로")
     p.add_argument("--stamp", nargs="+", metavar="ID", help="단계를 다시 맞춘 TC 문서에 지금 스펙 지문을 찍는다")
     p.add_argument("--audit", type=int, nargs="?", const=10, metavar="N",
-                   help="연결된 (Scenario, 테스트) 쌍 N개(기본 10)를 뽑아 .specloop/tc-audit.md 에 판정 칸과 함께 적는다")
+                   help="연결된 (Scenario, 테스트) 쌍 새 표본 N개(기본 10)를 .specloop/tc-audit.md 에 판정 칸과 함께 더한다. 부를 때마다 더하니 "
+                        "집계만 볼 때는 tc 만 부르고, 새 표본 없이 표만 정리하려면 --audit 0")
     p.add_argument("--seed", type=int, help="--audit 표본을 다시 같게 뽑을 때")
     p = sub.add_parser("check"); p.add_argument("--base")
     p.add_argument("--change", help="바퀴 id. 여러 바퀴를 한 브랜치에서 고쳤으면 a,b,c")

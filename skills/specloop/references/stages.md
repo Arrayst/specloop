@@ -20,7 +20,7 @@
 3. `templates/profile.<layout>.toml`을 복사해 `.specloop/profile.toml`로. 실제 경로·명령으로 채운다. 모르는 칸은 비우고 TODO 주석.
 4. `[grades]`는 실제 파일로 확인한 glob만. 마이그레이션·보안·외부 연동 폴더를 찾아 `forbidden`에.
 5. 이슈 트래커를 쓴다고 하면 `[tracker]`를 켠다([integrations.md](integrations.md)). 안 쓰면 그대로 둔다.
-6. `openspec/`이 없으면 `openspec init`을 제안(실행은 승인 후). `.gitignore`에 `.specloop/results/` · `.specloop/trace-index.json` · `.specloop/profile.local.toml`을 넣자고 제안한다. PC마다 다른 경로(기획 저장소·결과 폴더)는 `profile.local.toml`로.
+6. `openspec/`이 없으면 `openspec init`을 제안(실행은 승인 후). `.gitignore`에 `.specloop/results/` · `.specloop/trace-index.json` · `.specloop/tc-audit.md` · `.specloop/profile.local.toml`을 넣자고 제안한다. PC마다 다른 경로(기획 저장소·결과 폴더)는 `profile.local.toml`로.
 7. `doctor` 통과 확인 → 사용자에게 프로필 전문을 보여 준다.
 8. 멀티레포면 스펙 집 저장소와 각 코드 저장소에 프로필이 따로 있어야 한다고 알린다.
 
@@ -76,7 +76,7 @@ start 를 끝낸 뒤(`loop.md` 단계가 이미 `1-start`) 새 근거가 생겨 
 1. 질문 전에 기획을 한 번 더 찾는다. 답이 있으면 질문 대신 인용으로 닫는다.
 2. `review.md` 채우기 (템플릿 그대로):
    - 「보고」: 무엇을 만들었나(사용자 눈에 보이는 말로), TC 숫자(`tc` 출력에서), 사람이 직접 확인해 볼 곳
-   - **표본 감사:** 「통과」는 ID 연결 + 실행 통과일 뿐이다. `tc --change <id> --audit [N]`으로 (Scenario, 테스트) 쌍을 뽑아 `.specloop/tc-audit.md`에 「그러면」 절과 테스트 단정 줄을 나란히 적고, 판정 칸(맞음 · 약함 · 틀린 연결 · 무의미)을 채운다. 약함·틀린 연결은 테스트를 고치거나 review 질문으로. 「단정 줄이 안 보이는 연결」(표본 밖 포함)로 나온 것은 ID 를 적은 줄을 보고, 다른 시험을 가리키는 주석이면 그 주석에서 ID 를 지운다(표본에 있으면 「틀린 연결」). 집계는 「보고」에 한 줄로.
+   - **표본 감사:** 「통과」는 ID 연결 + 실행 통과일 뿐이다. `tc --change <id> --audit [N]`으로 (Scenario, 테스트) 쌍을 뽑아 `.specloop/tc-audit.md`에 「그러면」 절과 테스트 단정 줄을 나란히 적고, 판정 칸(맞음 · 약함 · 틀린 연결 · 무의미)을 채운다. 이 파일은 저장소 루트 `.specloop/` 하나에 표본이 쌓이는 작업 파일이라 **커밋하지 않는다**(`.gitignore`에 `.specloop/tc-audit.md`가 없어 git 이 새 파일로 보면 `tc --audit`이 알려 준다. 근거로 남기는 것은 아래 「보고」의 집계 한 줄). 약함·틀린 연결은 테스트를 고치거나 review 질문으로. 「단정 줄이 안 보이는 연결」(표본 밖 포함)로 나온 것은 ID 를 적은 줄을 보고, 다른 시험을 가리키는 주석이면 그 주석에서 ID 를 지운다(표본에 있으면 「틀린 연결」). 집계는 「보고」에 한 줄로.
    - 「질문」: 무엇을 정하나 · A / B (· C) · 추천과 근거 · 지금 가정 · 영향 Scenario · 등급
    - 「빠른 길 변경」, 「가정 요약」
 3. 사용자에게 review.md 경로와 질문 수를 알리고 **멈춘다.** 제시 시각을 loop.md 측정 표에.

@@ -2007,7 +2007,23 @@ def cmd_audit(prof: Profile, cids: list[str], n: int, seed: int | None, results:
     note = audit_note(prof)
     if note:
         print(note)
+    ign = audit_ignore_note(prof)
+    if ign:
+        print(ign)
     return 0
+
+
+def audit_ignore_note(prof: Profile) -> str:
+    """tc-audit.md 는 커밋하지 않는 작업 파일(저장소 루트에 하나, 호출마다 표본이 쌓인다, 집계는 review.md 「보고」에 남는다).
+    git 이 이 파일을 새 파일(`??`)로 보면 `git add -A` 에 딸려 가니 .gitignore 한 줄을 알린다.
+    이미 제외했거나 추적 중(팀이 커밋하기로 한 것)이면 조용하다. 한 번 만들 때만 보므로 doctor·check 에는 두지 않는다."""
+    rel = f".specloop/{AUDIT}"
+    p = run(["git", "--no-optional-locks", "status", "--porcelain", "--untracked-files=all", "--", rel],
+            prof.root, check=False)
+    if p.returncode != 0 or not any(ln.startswith("??") for ln in p.stdout.splitlines()):
+        return ""
+    return (f"주의: `{rel}` 는 커밋하지 않는 작업 파일인데 git 이 새 파일로 본다(`git add -A` 에 딸려 간다). "
+            f"`.gitignore` 에 `{rel}` 한 줄을 넣는다(집계는 review.md 「보고」에 한 줄로 남는다).")
 
 
 def audit_note(prof: Profile) -> str:

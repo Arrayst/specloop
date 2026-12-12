@@ -85,6 +85,7 @@ legacy_changes = []        # 스펙을 openspec/specs/ 가 아니라 아직 안 
 - `build`·`test`는 사람·에이전트가 읽는 참고 명령이다. 스크립트가 실행하지 않는다. WSL·컨테이너처럼 환경이 필요하면 그대로 적는다(`bash scripts/run-tests-in-wsl.sh`).
 - Python 3.11 이상. Windows에서 `python`이 스토어 바로가기로 걸리면 `py -3.11`로 실행한다.
 - `.specloop/trace-index.json`은 `trace`가 만드는 생성물이다. `.gitignore`에 넣는다.
+- `.specloop/tc-audit.md`는 `tc --audit`이 만드는 표본 감사 작업 파일이다(판정 칸을 채우는 곳, 저장소 루트에 하나, 부를 때마다 표본이 쌓인다). 커밋하지 않는다. `.gitignore`에 넣는다. 이미 `init` 한 저장소는 이 한 줄만 더하면 되고, 빠져 있으면 `tc --audit`이 알려 준다. 근거로 남기는 것은 review.md 「보고」의 집계 한 줄이다.
 
 ### 시험이 다른 저장소에 있을 때
 

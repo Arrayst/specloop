@@ -1329,6 +1329,41 @@ class AuditTest(unittest.TestCase):
         finally:
             r.close()
 
+    AUDIT_NOTE = "커밋하지 않는 작업 파일"
+
+    def _audit_repo(self) -> "Repo":
+        r = Repo()
+        r.change()
+        r.write("server/src/test/LockTest.java",
+                '@Test\nvoid lock() { // SCN-AUTH-0001\n  login(5);\n  assertThat(locked()).isTrue();\n}\n')
+        r.junit(("SCN-AUTH-0001", "pass"))
+        return r
+
+    def test_audit_file_not_ignored_gets_gitignore_note(self):
+        """tc-audit.md 는 커밋하지 않는 작업 파일이다. git 이 새 파일로 보면(`git add -A` 에 딸려 간다) 만든 자리에서 알리고, 제외하면 조용하다."""
+        r = self._audit_repo()
+        try:
+            out = r.run("tc", "--change", "add-login-lock", "--audit", "5", "--seed", "1").stdout
+            self.assertIn(self.AUDIT_NOTE, out)
+            self.assertIn("`.gitignore` 에 `.specloop/tc-audit.md` 한 줄을 넣는다", out)
+            r.write(".gitignore", ".specloop/tc-audit.md\n")
+            out = r.run("tc", "--change", "add-login-lock", "--audit").stdout
+            self.assertNotIn(self.AUDIT_NOTE, out)
+            self.assertIn("표본 감사:", out)                       # 감사 자체는 그대로 돈다
+        finally:
+            r.close()
+
+    def test_audit_note_silent_when_file_is_tracked(self):
+        """이미 커밋하고 있는 저장소(팀이 정한 것)에는 잔소리하지 않는다."""
+        r = self._audit_repo()
+        try:
+            r.run("tc", "--change", "add-login-lock", "--audit", "5", "--seed", "1")
+            r.commit()                                            # git add -A 로 tc-audit.md 가 추적 대상이 된다
+            out = r.run("tc", "--change", "add-login-lock", "--audit").stdout
+            self.assertNotIn(self.AUDIT_NOTE, out)
+        finally:
+            r.close()
+
     def test_link_without_asserts_is_flagged(self):
         """다른 시험이 맡는 ID 를 파일 머리 주석에 적으면 그 파일도 이어진다. 연결과 판정은 그대로, 감사가 따로 알린다."""
         r = Repo()

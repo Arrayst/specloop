@@ -51,6 +51,7 @@
 - loop.md 「Scenario」 표에 `화면` 칸 (`| ID | 표면 | 자동/수동 | 화면 | 메모 |`). 칸이 없는 기존 표는 TC 문서를 요구하지 않는다(수동 제외)
 
 ### 고침
+- `tc --audit` 이 만드는 `.specloop/tc-audit.md`(판정 칸을 채우는 작업 파일)가 stages.md 1단계 6번 `.gitignore` 제안 목록에 없어 worktree 의 `git status` 에 계속 `??` 로 보이고 `git add -A` 에 커밋으로 딸려 갈 수 있던 것: 목록과 profile.md, 표본 감사 줄에 「커밋하지 않는 작업 파일」로 적고, `tc --audit` 이 이 파일을 git 이 새 파일로 볼 때(제외 안 됨, 추적 중 아님) 만든 자리에서 `.gitignore` 한 줄을 알린다(이미 init 한 저장소는 1단계 안내를 다시 안 읽어서). 시험 2건
 - 스펙 Scenario 문장을 고치면 TC 문서 머리의 「# 스펙 WHEN, THEN」 주석(스펙 사본)을 새 문장으로 바꿀 길이 없어 문서를 지우고 다시 만들거나 손으로 고쳐야 했고, `tc --stamp` 뒤에도 주석이 옛 문장으로 남던 것: `tc --scaffold` 가 이미 있는 TC 문서의 그 주석만 지금 스펙으로 바꾸고(단계, 지문은 그대로라 `낡음` 관문은 남는다) 바뀐 문장을 전, 지금으로 보여 준다. `tc --stamp` 도 주석을 같이 맞춘다. `낡음` 메시지가 이 순서를 알려 준다
 - `hook` 은 `start` 꼴, `stage` 는 `1-start` 꼴 단계 이름만 받아 같은 단계를 두 꼴로 외워야 하던 것: 둘 다 두 꼴(`hook <id> 1-start`, `before:1-start`, `stage <id> start`)을 받는다. 훅 기록과 loop.md 단계 칸에 남는 이름은 그대로
 - 결과 파일이 비었거나(앞 명령이 실패해도 빈 파일이 남는다) XML 로 안 읽히거나 testcase 가 0개면 아무 말 없이 건너뛰어 「결과 없음」만 보이던 것: `tc`, `stage`, `check` 가 그 파일 경로와 이유를 경고로 보인다(JUnit 이 아닌 XML 은 「JUnit 결과가 아님」, results glob 을 좁히라고). 통과, 실패 판정은 그대로

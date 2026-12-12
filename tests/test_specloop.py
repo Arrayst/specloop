@@ -466,7 +466,7 @@ class TcDocTest(unittest.TestCase):
         self.r.run("tc", "--change", "add-login-lock", "--scaffold")                      # 주석 갱신
         out = self.r.run("tc", "--change", "add-login-lock", "--scaffold").stdout        # 바뀔 것 없음, 낡음은 남음
         self.assertNotIn("뼈대를 만들 Scenario 없음", out)
-        self.assertIn("주석은 이미 지금 스펙이다", out)
+        self.assertIn("바꿀 주석이 없다(주석 줄이 없거나 있는 종류는 이미 지금 스펙이다)", out)
         self.assertIn("tc --stamp SCN-AUTH-0001", out)
         self.r.run("tc", "--change", "add-login-lock", "--stamp", "SCN-AUTH-0001")
         out = self.r.run("tc", "--change", "add-login-lock", "--scaffold").stdout        # 낡음도 없으면 전과 같은 말
@@ -487,7 +487,7 @@ class TcDocTest(unittest.TestCase):
         self.assertNotIn("스펙 주석:", res.stdout)
 
     def test_scaffold_refreshes_notes_in_mixed_line_endings(self):
-        """LF 위주 문서에 CRLF 줄이 섞여도 주석이 바뀌고, 줄마다 끝 문자는 그대로다. 새 주석 줄은 첫 주석 줄의 끝 문자를 따른다."""
+        """LF 위주 문서에 CRLF 줄이 섞여도 주석이 바뀌고, 주석 밖 줄은 줄마다 끝 문자가 그대로다. 다시 쓰는 주석 줄은 첫 주석 줄의 끝 문자를 따른다."""
         self.stale_doc()
         text = self.r.read(self.feat)
         first_note = "    # 스펙 WHEN: a user fails login 5 times\n"
@@ -546,6 +546,94 @@ class TcDocTest(unittest.TestCase):
         self.assertEqual(self.spec_notes(), ["# 스펙 WHEN: a user fails login 3 times"])
         self.r.run("tc", "--change", "add-login-lock", "--stamp", "SCN-AUTH-0001")
         self.assertEqual(self.spec_notes(), ["# 스펙 WHEN: a user fails login 3 times"])
+
+    def test_scaffold_leaves_current_doc_alone_when_user_removed_a_note_line_but_fixes_old_sentences(self):
+        """지문이 지금 스펙과 같은(낡지 않은) 문서에서 사람이 주석 줄 일부를 지웠으면 같은 종류여도 되살리지 않고 stamp 안내도 없다.
+        주석에 지금 스펙에 없는 문장(옛 문장)이 남았으면 지문이 새것이어도 고친다. 스펙 문장이 바뀐 문서는 지금처럼 갱신한다."""
+        d = "openspec/changes/add-login-lock/specs/auth/spec.md"
+        self.r.write(d, self.r.read(d).replace("- **THEN** the account is locked",
+                                               "- **THEN** the account is locked\n- **AND** a notice email is sent"))
+        self.r.run("tc", "--change", "add-login-lock", "--scaffold")                        # 뼈대: THEN 주석 둘, 지문은 지금 스펙
+        text = self.r.read(self.feat)
+        second = "    # 스펙 THEN: a notice email is sent\n"
+        self.assertIn(second, text)
+        cut = text.replace(second, "")
+        self.r.write(self.feat, cut)
+        out = self.r.run("tc", "--change", "add-login-lock", "--scaffold").stdout
+        self.assertNotIn("스펙 주석:", out)
+        self.assertNotIn("tc --stamp", out)                                                # 낡지 않은 문서에 다시 stamp 하라고 하지 않는다
+        self.assertEqual(self.r.read(self.feat), cut)                                      # 바이트 그대로
+        old_sentence = cut.replace("# 스펙 WHEN: a user fails login 5 times", "# 스펙 WHEN: a user fails login 9 times")
+        self.r.write(self.feat, old_sentence)                                              # 지문은 새것인데 주석이 옛 문장
+        out = self.r.run("tc", "--change", "add-login-lock", "--scaffold").stdout
+        self.assertIn("지금: a user fails login 5 times", out)
+        self.assertIn("# 스펙 WHEN: a user fails login 5 times", self.spec_notes())
+        self.r.write(self.feat, cut)
+        self.r.write(d, self.r.read(d).replace("a user fails login 5 times", "a user fails login 3 times"))
+        out = self.r.run("tc", "--change", "add-login-lock", "--scaffold").stdout           # 스펙 문장이 바뀐 문서: 지금처럼 갱신
+        self.assertIn("전: a user fails login 5 times", out)
+        self.assertIn("지금: a user fails login 3 times", out)
+        self.assertIn("# 스펙 WHEN: a user fails login 3 times", self.spec_notes())
+
+    def test_scaffold_message_does_not_call_notes_current_when_a_new_kind_has_no_note(self):
+        """스펙에 새로 생긴 종류(GIVEN)가 문서 주석에 없는 낡은 문서: 「주석은 이미 지금 스펙이다」는 사실이 아니라서 그렇게 말하지 않는다."""
+        self.r.write(self.feat, FEATURE.format(stamp="@spec-00000000"))                      # 주석은 WHEN 하나뿐
+        self.r.run("tc", "--change", "add-login-lock", "--stamp", "SCN-AUTH-0001")
+        d = "openspec/changes/add-login-lock/specs/auth/spec.md"
+        self.r.write(d, self.r.read(d).replace("- **WHEN** a user fails login 5 times",
+                                               "- **GIVEN** a registered account\n- **WHEN** a user fails login 5 times"))
+        before = self.r.read(self.feat)
+        out = self.r.run("tc", "--change", "add-login-lock", "--scaffold").stdout
+        self.assertIn("바꿀 주석이 없다(주석 줄이 없거나 있는 종류는 이미 지금 스펙이다)", out)
+        self.assertNotIn("주석은 이미 지금 스펙이다", out)
+        self.assertIn("tc --stamp SCN-AUTH-0001", out)
+        self.assertEqual(self.r.read(self.feat), before)                                   # 새 종류를 되살리지 않는다
+
+    UNLOCK_DOC = textwrap.dedent("""\
+        # specloop TC 문서
+        @SCN-AUTH-0002 @spec-00000000
+        Feature: add-login-lock
+
+          Scenario: SCN-AUTH-0002 unlock after timeout
+            # 스펙 WHEN: 30 minutes pass
+            Given 잠긴 계정 "lock02"가 있다
+            When 30분이 지난다
+            # 근거: THEN 1
+            Then "잠금이 풀렸습니다" 안내가 보인다
+        """)
+
+    def test_stamp_takes_several_ids_at_once(self):
+        """`--stamp` 는 ID 를 여러 개 이어 받는다(core.md 「지문」 한 줄 예시가 하는 일)."""
+        self.r.scenario_row("| SCN-AUTH-0002 | server | 자동 | 예 | |")
+        other = "openspec/changes/add-login-lock/tc/SCN-AUTH-0002.feature"
+        self.r.write(self.feat, FEATURE.format(stamp="@spec-00000000"))
+        self.r.write(other, self.UNLOCK_DOC)
+        self.assertEqual(self.stage_check().returncode, 1)                                 # 둘 다 낡음
+        res = self.r.run("tc", "--change", "add-login-lock", "--stamp", "SCN-AUTH-0001", "SCN-AUTH-0002")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("지문: " + self.feat + " @spec-", res.stdout)
+        self.assertIn("지문: " + other + " @spec-", res.stdout)
+        for p in (self.feat, other):
+            self.assertRegex(self.r.read(p), r"@spec-(?!00000000)[0-9a-f]{8}")
+        self.assertEqual(self.stage_check().returncode, 0)
+
+    def test_stamp_stops_at_a_doc_with_format_errors_and_keeps_earlier_ones_stamped(self):
+        """ID 목록 중간에 형식 오류 문서가 있으면 거기서 멈추고(종료 2), 앞에서 찍은 것은 남고, 뒤는 안 찍는다."""
+        d = "openspec/changes/add-login-lock/specs/auth/spec.md"
+        self.r.write(d, self.r.read(d) + "\n#### Scenario: SCN-AUTH-0003 lock notice\n- **WHEN** an account is locked\n"
+                                         "- **THEN** a notice is shown\n")
+        tc = "openspec/changes/add-login-lock/tc/"
+        third = self.UNLOCK_DOC.replace("0002", "0003").replace("30 minutes pass", "an account is locked")
+        broken = self.UNLOCK_DOC.replace("    # 근거: THEN 1\n", "")                         # 확인 단계의 근거 줄이 없다
+        self.r.write(tc + "SCN-AUTH-0001.feature", FEATURE.format(stamp="@spec-00000000"))
+        self.r.write(tc + "SCN-AUTH-0002.feature", broken)
+        self.r.write(tc + "SCN-AUTH-0003.feature", third)
+        res = self.r.run("tc", "--change", "add-login-lock", "--stamp", "SCN-AUTH-0001", "SCN-AUTH-0002", "SCN-AUTH-0003")
+        self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+        self.assertIn("SCN-AUTH-0002: 형식 오류가 있어 지문을 찍지 않는다", res.stdout + res.stderr)
+        self.assertRegex(self.r.read(tc + "SCN-AUTH-0001.feature"), r"@spec-(?!00000000)[0-9a-f]{8}")   # 앞은 찍혔고
+        self.assertEqual(self.r.read(tc + "SCN-AUTH-0002.feature"), broken)                            # 오류 문서는 그대로
+        self.assertEqual(self.r.read(tc + "SCN-AUTH-0003.feature"), third)                             # 뒤는 안 찍었다
 
     def test_doc_cannot_go_beyond_spec(self):
         bad = FEATURE.format(stamp="").replace("# 근거: 화면", "# 근거: 정책 필요").replace("# 근거: THEN 1\n", "")

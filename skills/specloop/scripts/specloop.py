@@ -1239,17 +1239,25 @@ def refresh_spec_notes(text: str, scn: dict) -> str:
     """TC 문서의 「# 스펙 WHEN/THEN」 주석(뼈대가 넣은 스펙 사본)만 지금 스펙 문장으로 바꾼다.
 
     단계, 태그, 지문은 건드리지 않는다(사람이 단계를 다시 맞췄다는 표시는 tc --stamp 몫).
-    주석 줄이 하나도 없는 문서는 그대로 두고, 있는 종류(WHEN, THEN)만 다시 쓴다(사람이 지운 종류는 되살리지 않는다).
+    주석 줄이 하나도 없는 문서는 그대로 두고, 있는 종류(GIVEN, WHEN, THEN)만 다시 쓴다(사람이 지운 종류는 되살리지 않는다).
     주석 문장이 이미 지금 스펙과 같으면 모양(다른 줄 위로 옮김, 전각 콜론)이 달라도 건드리지 않는다.
-    줄마다 끝 문자(LF, CRLF)를 그대로 두고, 새 주석 줄은 첫 주석 줄의 끝 문자를 따른다.
+    낡지 않은 문서(지문이 지금 스펙 지문과 같다)에서 주석 문장이 모두 지금 스펙 문장 중 하나이면 사람이 줄 일부를 지웠어도
+    건드리지 않는다(되살리지 않는다). 낡음이거나 주석에 지금 스펙에 없는 문장이 있으면 다시 쓴다(옛 문장이 남은 문서를 고친다.
+    이때는 있는 종류의 주석을 모두 지금 스펙 문장으로 맞추니 같은 종류에서 지운 줄은 돌아올 수 있다).
+    주석 밖 줄은 바이트 그대로 두고, 다시 쓰는 주석 줄은 첫 주석 줄의 끝 문자(LF, CRLF)를 따른다.
     """
     lines = re.findall(r"[^\n]*\n|[^\n]+", text)          # 줄 끝 문자를 붙여 나눈다(parse_feature 와 같이 \n 이 줄 끝)
     found = [(i, m) for i, l in enumerate(lines) if (m := SPEC_NOTE_RE.match(l.rstrip("\r\n")))]
     if not found:
         return text
     kinds = {m[2] for _, m in found}
-    want = [(k, t) for k, t in spec_parts(scn["body"]) if k in kinds]
-    if [(m[2], m[3]) for _, m in found] == want:
+    spec = spec_parts(scn["body"])
+    want = [(k, t) for k, t in spec if k in kinds]
+    have = [(m[2], m[3]) for _, m in found]
+    if have == want:
+        return text
+    stamp = re.search(r"@spec-([0-9a-f]+)", text)
+    if stamp and stamp[1] == scn_hash(scn) and set(have) <= set(spec):     # 낡지 않은 문서에서 사람이 줄 일부를 지운 것: 되살리지 않는다
         return text
     eol_of = lambda l: l[len(l.rstrip("\r\n")):]
     first, m0 = found[0]
@@ -1838,7 +1846,8 @@ def tc_docs(prof: Profile, cid: str, d: Path, a) -> None:
         if not made:
             stale = [r["id"] for r in rows if (r.get("tc") or {}).get("state") == "낡음"]
             if stale:     # 낡음 메시지가 시킨 대로 했는데 「문서가 없는 것」 말을 듣지 않게
-                print("  주석은 이미 지금 스펙이다(또는 주석 줄이 없다). 단계를 다시 맞춘 뒤 tc --stamp " + " ".join(stale))
+                print("  바꿀 주석이 없다(주석 줄이 없거나 있는 종류는 이미 지금 스펙이다). 단계를 다시 맞춘 뒤 tc --stamp "
+                      + " ".join(stale))
             else:
                 print("  뼈대를 만들 Scenario 없음 (loop.md 「Scenario」 표 화면=예 또는 수동인데 TC 문서가 없는 것)")
     for sid in a.stamp or []:
@@ -2783,7 +2792,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--scaffold", action="store_true", help="TC 문서(tc/<ID>.feature)가 필요한데 없는 Scenario 에 뼈대. 이미 있는 TC 문서는 「# 스펙」 주석만 지금 스펙으로")
     p.add_argument("--stamp", nargs="+", metavar="ID",
                    help="단계를 다시 맞춘 TC 문서에 지금 스펙 지문을 찍는다. ID 는 여러 개를 공백으로 이어 준다"
-                        "(ID 없이 전부 찍는 옵션은 없다: 문서마다 단계를 맞춘 뒤에만. 한 줄 예시는 references/core.md 「지문」)")
+                        "(ID 없이 전부 찍는 옵션은 없다: 도구는 사람이 단계를 다시 맞췄는지 볼 수 없어 옵션이 점검을 지키지 못한다."
+                        " 「모든 문서의 단계를 맞춘 뒤에만 찍는다」는 검사 없는 에이전트 지침이다."
+                        " 한 줄 예시(bash 에서, 스펙 폴더 기준)는 references/core.md 「지문」)")
     p.add_argument("--audit", type=int, nargs="?", const=10, metavar="N",
                    help="연결된 (Scenario, 테스트) 쌍 새 표본 N개(기본 10)를 .specloop/tc-audit.md 에 판정 칸과 함께 더한다. 부를 때마다 더하니 "
                         "집계만 볼 때는 tc 만 부르고, 새 표본 없이 표만 정리하려면 --audit 0")

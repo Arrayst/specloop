@@ -68,7 +68,7 @@ start 를 끝낸 뒤(`loop.md` 단계가 이미 `1-start`) 새 근거가 생겨 
 2. **loop.md 「Scenario」 표에 새 행**(ID, 표면, 자동/수동, 화면)을 더한다. 행이 없으면 화면이나 수동 Scenario 라도 TC 문서가 필요한 것으로 세지 않아서 `--scaffold` 가 「뼈대를 만들 Scenario 없음」이라고만 하고 관문도 TC 문서를 요구하지 않는다.
 3. 새로 생긴 결정 필요는 「결정 필요」 표에 적고 `grade` 로 등급을 본다. `forbidden` 이면 1단계 8번처럼 멈추고 묻는다.
 4. `openspec validate <id> --strict` 와 `stage <id> 1-start --check` 로 start 끝 조건(Scenario ID, validate, 대기 중 forbidden 결정 0)을 다시 확인한다. `--check` 는 기록하지 않아 단계가 `1-start` 에서 움직이지 않는다.
-5. 새 Scenario 의 TC 문서: `tc --change <id> --scaffold`(표에서 화면=예이거나 수동인데 문서가 없는 것에만 뼈대. 이미 있는 TC 문서는 단계를 건드리지 않고 「# 스펙」 주석만 지금 스펙 문장으로 바꾼다). 이미 있던 Scenario 문장을 고쳤으면 그 TC 문서가 `낡음`으로 걸린다. 같은 `--scaffold` 가 바뀐 문장을 전, 지금으로 보여 주니 그것을 보고 단계를 다시 맞춘 뒤 `tc --change <id> --stamp <ID>`(ID 는 여러 개를 이어 줄 수 있다, 한 줄 예시는 core.md 「지문」)(주석이 이미 새 문장이면 `--scaffold` 가 바꿀 것이 없다고 말한다. 그때는 바로 단계를 맞춘다). TC 문서를 지우고 다시 만들지 않는다(손으로 쓴 Given, When, Then 이 사라진다).
+5. 새 Scenario 의 TC 문서: `tc --change <id> --scaffold`(표에서 화면=예이거나 수동인데 문서가 없는 것에만 뼈대. 이미 있는 TC 문서는 단계를 건드리지 않고 「# 스펙」 주석만 지금 스펙 문장으로 바꾼다). 이미 있던 Scenario 문장을 고쳤으면 그 TC 문서가 `낡음`으로 걸린다. 같은 `--scaffold` 가 바뀐 문장을 전, 지금으로 보여 주니 그것을 보고 단계를 다시 맞춘 뒤 `tc --change <id> --stamp <ID>`(ID 는 여러 개를 이어 줄 수 있다, 한 줄 예시는 core.md 「지문」)(주석이 이미 새 문장이면 `--scaffold` 가 바꿀 주석이 없다고 말한다. 그때는 바로 단계를 맞춘다). TC 문서를 지우고 다시 만들지 않는다(손으로 쓴 Given, When, Then 이 사라진다).
 6. 새 Scenario 의 테스트를 쓰고(build 3번) `tc --change <id> --write`. 이어서 build 7번처럼 `check --stage build --change <id>` 를 돌린다.
 
 ## 3. review — 보고하고 사람 답 받기
@@ -93,7 +93,7 @@ start 를 끝낸 뒤(`loop.md` 단계가 이미 `1-start`) 새 근거가 생겨 
    - 기획이 바뀌어야 함 → review.md 「스펙·기획 반영 제안」에 올리고 **승인받은 것만** 반영(기획 저장소가 따로면 그쪽 PR로)
 3. 승인된 가정의 `TODO(ASM-…)` 줄 삭제, 가정 표 상태 갱신.
 4. loop.md 「반영 기록」에 한 행씩: 받은 것 → 고친 곳.
-5. Scenario가 바뀌었으면 `tc --change <id> --scaffold`(이미 있는 TC 문서의 「# 스펙」 주석만 새 문장으로, 바뀐 문장을 전, 지금으로 보여 줌)로 무엇이 바뀌었나 보고 TC 문서 단계를 다시 맞춘 뒤 `tc --change <id> --stamp <ID>`, 테스트도 바꾸고 실행 → `tc --change <id> --write`.
+5. Scenario가 바뀌었으면 `tc --change <id> --scaffold`(이미 있는 TC 문서의 「# 스펙」 주석만 새 문장으로, 바뀐 문장을 전, 지금으로 보여 줌)로 무엇이 바뀌었나 보고 TC 문서 단계를 다시 맞춘 뒤 `tc --change <id> --stamp <ID>`(ID 여러 개 가능, 한 줄 예시는 core.md 「지문」), 테스트도 바꾸고 실행 → `tc --change <id> --write`.
 6. 같은 브랜치에서 `openspec archive <id> --yes`(프로필 `archive = "after_merge"`면 건너뛰고 QA 뒤 따로) → `openspec/specs/` 반영 확인. loop.md·review.md·tc.md·`tc/`도 같이 옮겨진다. 새 capability면 기준본 `## Purpose`의 자리표시(TBD) 줄을 델타 `## Purpose` 문장(1단계 5번)으로 바꿔 archive 커밋에 같이 넣는다. OpenSpec이 옮겨 주지 않는다(`after_merge`로 따로 archive할 때도 같다). archive가 「current spec contains scenario(s) not present in the modified block」으로 멈추면(아무 파일도 바뀌지 않는다) 1단계 4번 아래 안내대로 기준본 Scenario 머리줄을 델타와 같게 고치고 다시 archive한다.
 7. `check --change <id> --results <결과 glob>` (merge 기준). 실패하면 고치고 다시. 같은 관문이 3번 연속 실패하면 원인과 함께 보고하고 멈춘다.
 8. 쓸데없는 실패(검사가 틀린 경우)는 loop.md 측정 표에 적는다. 검사 스크립트는 고치지 않는다.

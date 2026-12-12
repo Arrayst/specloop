@@ -68,7 +68,7 @@ start 를 끝낸 뒤(`loop.md` 단계가 이미 `1-start`) 새 근거가 생겨 
 2. **loop.md 「Scenario」 표에 새 행**(ID, 표면, 자동/수동, 화면)을 더한다. 행이 없으면 화면이나 수동 Scenario 라도 TC 문서가 필요한 것으로 세지 않아서 `--scaffold` 가 「뼈대를 만들 Scenario 없음」이라고만 하고 관문도 TC 문서를 요구하지 않는다.
 3. 새로 생긴 결정 필요는 「결정 필요」 표에 적고 `grade` 로 등급을 본다. `forbidden` 이면 1단계 8번처럼 멈추고 묻는다.
 4. `openspec validate <id> --strict` 와 `stage <id> 1-start --check` 로 start 끝 조건(Scenario ID, validate, 대기 중 forbidden 결정 0)을 다시 확인한다. `--check` 는 기록하지 않아 단계가 `1-start` 에서 움직이지 않는다.
-5. 새 Scenario 의 TC 문서: `tc --change <id> --scaffold`(표에서 화면=예이거나 수동인데 문서가 없는 것에만 뼈대. 이미 있는 TC 문서는 단계를 건드리지 않고 「# 스펙」 주석만 지금 스펙 문장으로 바꾼다). 이미 있던 Scenario 문장을 고쳤으면 그 TC 문서가 `낡음`으로 걸린다. 같은 `--scaffold` 가 바뀐 문장을 전, 지금으로 보여 주니 그것을 보고 단계를 다시 맞춘 뒤 `tc --change <id> --stamp <ID>`(주석이 이미 새 문장이면 `--scaffold` 가 바꿀 것이 없다고 말한다. 그때는 바로 단계를 맞춘다). TC 문서를 지우고 다시 만들지 않는다(손으로 쓴 Given, When, Then 이 사라진다).
+5. 새 Scenario 의 TC 문서: `tc --change <id> --scaffold`(표에서 화면=예이거나 수동인데 문서가 없는 것에만 뼈대. 이미 있는 TC 문서는 단계를 건드리지 않고 「# 스펙」 주석만 지금 스펙 문장으로 바꾼다). 이미 있던 Scenario 문장을 고쳤으면 그 TC 문서가 `낡음`으로 걸린다. 같은 `--scaffold` 가 바뀐 문장을 전, 지금으로 보여 주니 그것을 보고 단계를 다시 맞춘 뒤 `tc --change <id> --stamp <ID>`(ID 는 여러 개를 이어 줄 수 있다, 한 줄 예시는 core.md 「지문」)(주석이 이미 새 문장이면 `--scaffold` 가 바꿀 것이 없다고 말한다. 그때는 바로 단계를 맞춘다). TC 문서를 지우고 다시 만들지 않는다(손으로 쓴 Given, When, Then 이 사라진다).
 6. 새 Scenario 의 테스트를 쓰고(build 3번) `tc --change <id> --write`. 이어서 build 7번처럼 `check --stage build --change <id>` 를 돌린다.
 
 ## 3. review — 보고하고 사람 답 받기

@@ -2762,7 +2762,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--only-results", action="store_true", help="--results 만 읽는다 (기본: 프로필 results 에 더함)")
     p.add_argument("--write", action="store_true")
     p.add_argument("--scaffold", action="store_true", help="TC 문서(tc/<ID>.feature)가 필요한데 없는 Scenario 에 뼈대. 이미 있는 TC 문서는 「# 스펙」 주석만 지금 스펙으로")
-    p.add_argument("--stamp", nargs="+", metavar="ID", help="단계를 다시 맞춘 TC 문서에 지금 스펙 지문을 찍는다")
+    p.add_argument("--stamp", nargs="+", metavar="ID",
+                   help="단계를 다시 맞춘 TC 문서에 지금 스펙 지문을 찍는다. ID 는 여러 개를 공백으로 이어 준다"
+                        "(ID 없이 전부 찍는 옵션은 없다: 문서마다 단계를 맞춘 뒤에만. 한 줄 예시는 references/core.md 「지문」)")
     p.add_argument("--audit", type=int, nargs="?", const=10, metavar="N",
                    help="연결된 (Scenario, 테스트) 쌍 새 표본 N개(기본 10)를 .specloop/tc-audit.md 에 판정 칸과 함께 더한다. 부를 때마다 더하니 "
                         "집계만 볼 때는 tc 만 부르고, 새 표본 없이 표만 정리하려면 --audit 0")

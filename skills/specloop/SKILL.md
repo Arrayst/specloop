@@ -21,6 +21,8 @@ description: OpenSpec change 하나를 구현→보고(review.md)→사람 답·
 ```bash
 SL="<이 스킬 폴더>/scripts/specloop.py"
 python -X utf8 "$SL" <명령> ...      # Windows 에서 python 이 안 잡히면 py -3.11
+# python 이 3.11 미만이면(우분투 22.04 는 3.10) 스크립트가 종료 코드 2 로 안내한다. uv 가 있으면:
+uv run --python 3.11 python -X utf8 "$SL" <명령> ...
 ```
 
 ## 명령
@@ -55,12 +57,14 @@ specloop.py stage <change-id> <단계> [--check] [--force --why 이유] [--next 
 specloop.py hook <change-id> <단계|before:단계|after:단계> [--run [--yes] [--again]]
                  [--mark 이름 --result 통과|실패|건너뜀 [--note 메모]]
                                             훅 목록·실행·기록 (loop.md 「훅 기록」)
+                                            명령 인자의 단계 이름은 hook, stage 모두 start 꼴과 1-start 꼴 둘 다 된다
 specloop.py hotfix <change-id> [--days N]   핫픽스 등록(사후 정리 기한)
 specloop.py grade [--base REF] [파일…]      바뀐 파일을 결정 등급으로 분류
 specloop.py asm [--change ID]               코드 속 TODO(ASM) ↔ loop.md 가정 표 대조
-specloop.py tc [--change ID] [--results GLOB…] [--write] [--scaffold] [--stamp ID…] [--audit [N] [--seed S]]
+specloop.py tc [--change ID] [--results GLOB…] [--write] [--scaffold [--given 줄…]] [--stamp ID…] [--audit [N] [--seed S]]
                                             Scenario ↔ TC 문서 ↔ 테스트 ↔ 결과 표, tc.md 생성
-                                            --scaffold TC 문서 뼈대 · --stamp 다시 맞춘 TC 문서에 스펙 지문
+                                            --scaffold TC 문서 뼈대(앞서 archive 된 change 에 같은 ID 의 채운 문서가 있으면 가장 최근 것을 가져옴(같은 ID 를 다른 뜻으로 쓴 Scenario 는 가져오지 않고 빈 뼈대), 이미 있는 문서는 「# 스펙」 주석과 머리 주석의 델타 경로만 갱신) · --given 문서마다 같은 준비를 새 뼈대와 Given 이 빈칸인 문서에 한 번에(--scaffold 와 같이, 줄을 여러 번 주면 Given, And, 사람이 채운 Given 은 그대로) · --stamp 다시 맞춘 TC 문서에 스펙 지문(ID 여러 개 가능, 한 줄 예시는 core.md 「지문」)
+                                            --audit [N] 표본 N쌍(기본 10)을 호출마다 더한다. 집계만 볼 때는 tc 만, 새 표본 없이 표만 정리는 --audit 0
 specloop.py check [--base REF] [--change ID] [--results GLOB…] [--stage build|merge]
                                             CI 관문 3개(아카이브 누락 · 스펙 없는 동작 변경 · 시나리오 실행)
 specloop.py render-plan [--write]           기획 문서 <!-- SPEC:AUTO … --> 절을 스펙에서 다시 생성

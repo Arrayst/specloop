@@ -70,19 +70,35 @@ validate = "touched"       # G1 openspec validate 범위: touched(이번 diff �
 validate_ratchet = true    # 기준(base)에도 있던 validate 문제는 빼고 이번에 새로 생긴 것만 실패
 archive = "same_pr"        # same_pr(코드와 같은 PR 에서 archive) | after_merge(머지·QA 뒤 따로 몰아서)
 archive_days = 14          # after_merge: 닫힌 뒤 아카이브 안 된 바퀴가 시작부터 이 영업일을 넘으면 status 가 알린다
+legacy_changes = []        # 스펙을 openspec/specs/ 가 아니라 아직 안 닫은 change 안에 두는 저장소: 그 change 이름 glob (예: ["old-*"])
 ```
 
-- **모든 glob(`behavior`·`tests`·`results`·`[grades]`)과 명령은 저장소 루트 기준이다.** 표면 `root`는 그 표면의 폴더를 알려 주는 값일 뿐, glob 앞에 붙지 않는다. 모노레포면 glob에 `server/`처럼 폴더를 직접 쓴다.
+- **모든 glob(`behavior`·`tests`·`results`·`[grades]`)과 명령은 저장소 루트 기준이다.** 표면 `root`는 그 표면의 폴더를 알려 주는 값일 뿐, glob 앞에 붙지 않는다. 모노레포면 glob에 `server/`처럼 폴더를 직접 쓴다. 표면의 `behavior`, `tests`는 **저장소 안 파일**(git이 아는 것)만 본다. `../`나 절대 경로로 다른 저장소를 가리키면 조용히 0건이라 `doctor`가 경고한다. 다른 저장소의 시험은 아래 「시험이 다른 저장소에 있을 때」로 잇는다. 표면 `results`만 절대 경로를 읽고, `../`로 시작하는 상대 glob은 0건이라 `doctor`가 경고하니 저장소 밖 결과는 절대 경로로 쓴다.
 - TOML에서는 `[표]` 머리줄 아래에 쓴 키가 그 표에 들어간다. 최상위 키(`name`·`layout`·`strength`·`nonfunctional`)는 맨 위에 둔다.
-- 테스트 결과는 **JUnit XML**로 읽는다. 대부분의 러너가 낼 수 있다 (Gradle·Maven 기본, vitest `--reporter=junit`, jest `jest-junit`, pytest `--junitxml`, go `gotestsum --junitfile`). JUnit을 바로 못 내는 러너는 변환기를 끼운다(Flutter `flutter test --machine | tojunit`, Dart `junitreport`). `test` 명령에 그 변환까지 적는다.
+- 테스트 결과는 **JUnit XML**로 읽는다. 대부분의 러너가 낼 수 있다 (Gradle·Maven 기본, vitest `--reporter=junit`, jest `jest-junit`, pytest `--junitxml`, go `gotestsum --junitfile`). JUnit을 바로 못 내는 러너는 변환기를 끼운다(Flutter `flutter test --machine | tojunit`, Dart `junitreport`). `test` 명령에 그 변환까지 적는다. 결과 파일이 비었거나(변환기가 실패해도 빈 파일이 남는다) XML 로 안 읽히거나 testcase 가 0개면 그 파일은 읽지 않고, `tc`, `stage`, `check` 가 그 경로와 이유를 경고로 보인다. `results` glob 이 JUnit 이 아닌 XML(커버리지, lint 보고서처럼 뿌리 요소가 `testsuite`, `testsuites` 가 아닌 것)을 잡으면 「JUnit 결과가 아님」으로 알리니 glob 을 좁힌다. 판정은 그 파일이 없을 때와 같다(「결과 없음」, 「미실행」).
 - `--results`는 프로필 `results`에 **더한다**(`--only-results`면 대신한다).
 - `results`(와 `--results`)는 저장소 루트 기준 glob이지만, **절대 경로**(`C:/…`, `//host/…` UNC, `/…`)면 그대로 읽는다. 저장소 밖(WSL 홈·CI 산출물)에 결과가 생기면 절대 경로로, PC마다 다르면 `profile.local.toml`에.
 - glob: `**`는 여러 폴더, `*`는 한 폴더 안. 경로 구분은 `/`.
 - `.specloop/results/**/*.xml`은 `results`에 안 적어도 늘 결과로 읽는다. E2E 실행기·팩이 JUnit을 여기에 둔다. `.gitignore`에 넣는다.
+- 시험을 여러 번에 나눠 돌리면 러너가 앞 실행의 결과를 지우거나 덮을 수 있다. 실행마다 결과를 다른 시험끼리 겹치지 않는 이름으로(Gradle 은 `TEST-<클래스>.xml` 이름 그대로 옮기면 같은 시험은 저절로 같은 이름이 된다) `.specloop/results/` 아래에 옮겨 쌓으면 앞 결과가 「미실행」으로 바뀌지 않는다. 같은 시험을 다시 돌리면 그 시험의 앞 결과 파일은 지우거나 같은 이름으로 덮는다(앞 실패가 남으면 `tc` 가 그 Scenario 를 실패로 본다)([stages.md](stages.md) build 7번).
 - `doctor`가 프로필을 읽고 Python·OpenSpec CLI·경로·정규식·어댑터 파일·훅의 팩을 본다. 모르는 키와 표 안으로 잘못 들어간 최상위 키(`[tracker]` 아래 `nonfunctional` 등 — 읽히지 않는다)도 알린다. 등급별로 동작 파일의 몇 %인지 보여 주고, 절반 넘게 `forbidden`이면 경고한다.
 - `build`·`test`는 사람·에이전트가 읽는 참고 명령이다. 스크립트가 실행하지 않는다. WSL·컨테이너처럼 환경이 필요하면 그대로 적는다(`bash scripts/run-tests-in-wsl.sh`).
 - Python 3.11 이상. Windows에서 `python`이 스토어 바로가기로 걸리면 `py -3.11`로 실행한다.
 - `.specloop/trace-index.json`은 `trace`가 만드는 생성물이다. `.gitignore`에 넣는다.
+- `.specloop/tc-audit.md`는 `tc --audit`이 만드는 표본 감사 작업 파일이다(판정 칸을 채우는 곳, 저장소 루트에 하나, 부를 때마다 표본이 쌓인다). 기본은 커밋하지 않는다(커밋해 추적 중이면 새로 받은 체크아웃의 `check` 출력에도 집계 줄이 보인다). 커밋하지 않는 쪽이면 `.gitignore`에 넣는다. 이미 `init` 한 저장소는 이 한 줄만 더하면 되고, 빠져 있으면 `tc --audit`이 알려 준다(추적 중이면 조용하다). 근거로 남기는 것은 review.md 「보고」의 집계 한 줄이다.
+
+### 시험이 다른 저장소에 있을 때
+
+스펙 집(`openspec/`)과 시험이 다른 저장소에 있으면(예: 모노레포에 스펙과 앱이 있고, 앱 시험은 형제 저장소) `tests` glob 으로 형제 저장소를 가리킬 수 없다. 길은 둘이고, 둘 다 Scenario ID 로 이어진다.
+
+| 길 | 어떻게 | 고를 때 |
+|---|---|---|
+| A. 시험 저장소에 프로필을 둔다 (멀티레포) | 시험 저장소 `.specloop/profile.toml` 에 `layout = "multi"`, `[spec] home = "<스펙 집 경로>"`, 그 저장소의 `[[surfaces]]`(`tests`, `results`). 거기서 `tc --change <id>` 와 `check --change <id>` 를 돌린다. 바퀴 기록(`loop.md`)은 스펙 집에 그대로 있고, loop.md 「Scenario」 표의 `표면` 칸이 이 저장소 표면 이름인 행만 본다. 테스트 이름이나 주석에 Scenario ID 를 적는다 | 시험 저장소에서도 `tc` 와 `check` 를 돌리고 싶을 때. 템플릿 `templates/profile.multi.toml` |
+| B. 결과(JUnit XML)만 스펙 집으로 가져온다 | 시험 저장소에서 러너를 돌려 JUnit XML 로 낸 뒤 스펙 집의 `.specloop/results/` 에 두거나, `results` 에 그 폴더의 절대 경로를 적는다. testcase 이름에 Scenario ID 가 있으면 그 Scenario 의 시험으로 본다. 표면 이름은 loop.md 「Scenario」 표 `표면` 칸과 프로필 `[[surfaces]]` 에 같게 적는다(`tests = []` 도 된다) | 스펙 집 한 곳에서 `tc` 와 `check` 를 돌리고 싶을 때. 시험 파일을 직접 읽지 않으므로 「테스트 파일 0」으로 보이는 것은 정상이다 |
+
+- PC마다 다른 경로(`root = "../app-tests"`, 절대 경로 `results`)는 `profile.local.toml` 에 둔다(아래 「PC마다 다른 값」).
+- JUnit 을 바로 못 내는 러너는 변환기를 끼운다(Flutter 와 Dart 는 위 「항목」 절의 `flutter test --machine | tojunit`). 본체는 JUnit XML 만 읽으므로 직접 만든 변환 스크립트도 된다. 언어나 도구별 변환기는 본체가 아니라 팩이나 프로젝트 쪽에 둔다.
+- B 에서는 `doctor` 가 「테스트 파일 glob 에 걸리는 파일이 0」을 주의로 띄우는 것이 정상이다. Scenario 가 `테스트 없음`으로 남으면 결과 XML 에 그 ID 가 든 testcase 가 없는 것이니(`check` 의 「ID 0 표면」 줄도 같은 뜻) 이름에 ID 가 있는지 본다.
 
 ### 이미 코드가 많은 저장소에 들일 때 — 기준선과 ID 후보
 
@@ -109,6 +125,14 @@ results = ["//wsl.localhost/Ubuntu/home/me/build/test-results/**/*.xml"]
 - G1이 「아카이브 안 됨」·「기준본 반영 없음」을 묻지 않는다(validate는 그대로). align 끝 조건에서도 archive를 빼고, QA가 끝나면 따로 archive한다.
 - `status`가 닫혔는데(5-close) 아카이브 안 된 바퀴와 가장 오래된 것을 보여 주고, `archive_days`를 넘으면 알린다.
 - 머지 뒤 QA 수정처럼 **한 브랜치가 여러 바퀴를 고치면** `check --change a,b,c`로 그 바퀴들의 Scenario를 함께 본다. 스펙은 안 고치고 코드·테스트만 고친 바퀴는 `check`가 「바뀐 테스트의 Scenario ID로 추정한 change」로 알려 준다(확정은 `--change`).
+
+### 스펙이 진행 중 change 안에 사는 저장소 — `legacy_changes`
+
+출시 전까지 스펙을 `openspec/specs/` 가 아니라 아직 안 닫은 change 안에 두고, 그 change 의 `spec.md` 를 그 자리에서 고치는 저장소가 있다(델타로는 「기존 문장을 고침」을 못 쓴다).
+이때 G1 이 diff 가 건드린 change 를 모두 「이번에 닫아야 할 바퀴」로 봐서, 내 바퀴가 아닌 옛 change 가 「아카이브되지 않았다」로 걸린다.
+`[gates] legacy_changes = ["이름-glob", ...]` 에 그 옛 change 이름을 적으면 G1 의 「아카이브 누락」·「기준본 반영 없음」 계산에서 뺀다. 이번 바퀴 change 는 그대로 닫아야 한다.
+- validate 는 그대로 한다(기준에도 있던 문제는 래칫이 빼므로, 고치다 새로 깨뜨린 것만 걸린다).
+- glob 은 change 폴더 이름에만 맞춘다(경로 아님). `archive/` 아래는 해당 없음.
 
 ### Scenario ID — 기존 체계를 그대로
 

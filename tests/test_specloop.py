@@ -1996,7 +1996,7 @@ SKELETON = ("# auth Specification\n\n## Purpose\nTBD - created by archiving chan
 
 
 class ArchivedPurposeTest(unittest.TestCase):
-    """OpenSpec archive 는 새 capability 기준본 Purpose 를 자리표시(TBD)로 만들고 델타의 Purpose 를 옮기지 않는다."""
+    """새 capability 기준본에 남은 OpenSpec 자리표시(TBD)를 잡는다. 델타에 Purpose 가 없으면 남고, 있으면 1.6.0 은 남기고 1.7.0 부터 옮긴다."""
 
     def archived(self, r: Repo, cid: str = "add-login-lock") -> str:
         r.change(cid)
@@ -2087,17 +2087,36 @@ class ArchivedPurposeTest(unittest.TestCase):
         finally:
             r.close()
 
+    def real_archive(self, r: Repo, delta: str) -> str:
+        r.change()
+        r.write("openspec/changes/add-login-lock/specs/auth/spec.md", delta)
+        a = subprocess.run("openspec archive add-login-lock --yes", shell=True,
+                           cwd=r.root, capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(a.returncode, 0, a.stdout + a.stderr)
+        return r.read("openspec/specs/auth/spec.md")
+
     @unittest.skipUnless(HAS_OPENSPEC, "openspec CLI 없음")
-    def test_real_archive_leaves_placeholder_even_with_delta_purpose(self):
+    def test_real_archive_without_delta_purpose_leaves_placeholder(self):
         r = Repo()
         try:
-            r.change()                                                   # DELTA 맨 위에 ## Purpose 가 있다
-            a = subprocess.run("openspec archive add-login-lock --yes", shell=True,
-                               cwd=r.root, capture_output=True, text=True, encoding="utf-8")
-            self.assertEqual(a.returncode, 0, a.stdout + a.stderr)
-            self.assertIn("TBD - created by archiving change add-login-lock", r.read("openspec/specs/auth/spec.md"))
+            spec = self.real_archive(r, DELTA[DELTA.index("## ADDED"):])
+            self.assertIn("TBD - created by archiving change add-login-lock", spec)
             res = r.run("stage", "add-login-lock", "4-align", "--check")
             self.assertIn("Purpose 가 OpenSpec 자리표시(TBD)", res.stdout)
+        finally:
+            r.close()
+
+    @unittest.skipUnless(HAS_OPENSPEC, "openspec CLI 없음")
+    def test_real_archive_with_delta_purpose_carries_it_or_is_flagged(self):
+        r = Repo()
+        try:
+            spec = self.real_archive(r, DELTA)                          # DELTA 맨 위에 ## Purpose 가 있다
+            res = r.run("stage", "add-login-lock", "4-align", "--check")
+            if specloop.placeholder_purpose(spec):                      # 1.6.0: 안 옮긴다
+                self.assertIn("Purpose 가 OpenSpec 자리표시(TBD)", res.stdout)
+            else:                                                       # 1.7.0 부터: 옮긴다
+                self.assertIn("Protect user accounts from password guessing", specloop.section(spec, "Purpose"))
+                self.assertNotIn("자리표시", res.stdout)
         finally:
             r.close()
 
@@ -2128,12 +2147,14 @@ class LegacyChangesTest(unittest.TestCase):
             r.close()
 
 
-LONG = "The system SHALL keep the record. " + "It also explains many edge cases in prose here. " * 14
+# SHALL, MUST 가 없는 요구 문장: 모든 OpenSpec 버전에서 --strict 를 실패시킨다 (1.7.0 까지 ERROR, 1.8.0 부터 WARNING).
+# 긴 문장 경고는 1.12.0 까지 change 검사에 없어 쓰지 않는다
+NO_SHALL = "The system keeps the record."
 
 
 @unittest.skipUnless(HAS_OPENSPEC, "openspec CLI 없음")
 class G1RatchetTest(unittest.TestCase):
-    """기준에도 있던 validate 경고는 이번 PR 탓이 아니다 — 새로 생긴 문제만 실패."""
+    """기준에도 있던 validate 문제는 이번 PR 탓이 아니다 — 새로 생긴 문제만 실패."""
 
     def test_old_warnings_pass_new_ones_fail(self):
         r = Repo()
@@ -2142,7 +2163,7 @@ class G1RatchetTest(unittest.TestCase):
             r.write(f"{d}/proposal.md", PROPOSAL)
             r.write(f"{d}/tasks.md", TASKS)
             r.write(f"{d}/specs/rec/spec.md", "## Purpose\nKeep records of account events for later audit by staff.\n\n"
-                    "## ADDED Requirements\n### Requirement: Record\n" + LONG + "\n\n"
+                    "## ADDED Requirements\n### Requirement: Record\n" + NO_SHALL + "\n\n"
                     "#### Scenario: SCN-REC-0001 kept\n- **WHEN** x\n- **THEN** y\n")
             r.git("checkout", "-q", "main"); r.commit(); r.git("checkout", "-q", "-b", "qa-fix")
             r.write(f"{d}/design.md", "## Decision\nsmall fix\n")              # 설계 한 줄만 고친 QA 수정
@@ -2151,7 +2172,7 @@ class G1RatchetTest(unittest.TestCase):
             self.assertIn("기준(main)에도 있던 문제 1개뿐이라 통과 (래칫)", res.stdout)
 
             t = r.read(f"{d}/specs/rec/spec.md")
-            r.write(f"{d}/specs/rec/spec.md", t + "\n### Requirement: Second\n" + LONG + "\n\n"
+            r.write(f"{d}/specs/rec/spec.md", t + "\n### Requirement: Second\n" + NO_SHALL + "\n\n"
                     "#### Scenario: SCN-REC-0002 two\n- **WHEN** x\n- **THEN** y\n")
             res = r.run("check", "--base", "main", "--change", "old-one", "--stage", "build")
             self.assertIn("새 문제 1개 (기준에도 있던 문제 1개는 제외)", res.stdout)
@@ -3144,13 +3165,14 @@ class OpenSpecTest(unittest.TestCase):
             self.assertEqual(len(feats), 1, "TC 문서도 change 와 함께 아카이브돼야 한다")
             self.assertEqual(set(specloop.latest_features(specloop.Profile(r.root))), {"SCN-AUTH-0001"})
 
-            res = r.run("check")                                  # 새 capability 기준본 Purpose 가 자리표시
-            self.assertEqual(res.returncode, 1)
-            self.assertIn("자리표시(TBD)", res.stdout)
-            base = "openspec/specs/auth/spec.md"                  # align 6번: 델타 Purpose 문장으로 바꾼다
-            r.write(base, r.read(base).replace(
-                "TBD - created by archiving change add-login-lock. Update Purpose after archive.",
-                "Protect user accounts from password guessing by locking them after repeated failures."))
+            base = "openspec/specs/auth/spec.md"
+            if specloop.placeholder_purpose(r.read(base)):        # 1.6.0: 델타 Purpose 를 안 옮긴다
+                res = r.run("check")
+                self.assertEqual(res.returncode, 1)
+                self.assertIn("자리표시(TBD)", res.stdout)
+                r.write(base, r.read(base).replace(               # align 6번: 델타 Purpose 문장으로 바꾼다
+                    "TBD - created by archiving change add-login-lock. Update Purpose after archive.",
+                    "Protect user accounts from password guessing by locking them after repeated failures."))
             res = r.run("check")                                  # 바퀴를 diff 에서 찾는다 (아카이브 쪽)
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             self.assertIn("· add-login-lock ·", res.stdout)

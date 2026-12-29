@@ -463,8 +463,9 @@ PLACEHOLDER_PURPOSE_RE = re.compile(r"^TBD - created by archiving change (\S+?)\
 
 def placeholder_purpose(spec_text: str) -> str | None:
     """기준본 「## Purpose」가 OpenSpec archive 의 자리표시(TBD) 그대로면 그 자리표시를 만든 change id.
-    OpenSpec archive 는 새 capability 기준본을 이 자리표시로 만들고 델타의 Purpose 를 옮기지 않으며,
-    validate --strict 도 통과시킨다 (OpenSpec 1.6.0 에서 확인)."""
+    OpenSpec archive 는 새 capability 기준본을 만들 때 델타에 ## Purpose 가 없으면 이 자리표시를 쓴다.
+    델타에 있어도 1.6.0 은 안 옮기고 1.7.0 부터 옮긴다. validate --strict 는 1.10.0 까지 자리표시를
+    통과시키고 1.11.0 부터 경고로 실패시킨다."""
     m = PLACEHOLDER_PURPOSE_RE.search(section(spec_text, "Purpose"))
     return m[1] if m else None
 
@@ -482,7 +483,7 @@ def placeholder_new_since(root: Path, mb: str | None, rel: str, cid: str | None)
 
 
 def placeholder_purpose_msg(rel: str) -> str:
-    return (f"기준본 {rel} 의 Purpose 가 OpenSpec 자리표시(TBD) 그대로다. archive 는 델타의 ## Purpose 를 옮기지 않는다: "
+    return (f"기준본 {rel} 의 Purpose 가 OpenSpec 자리표시(TBD) 그대로다. 델타에 ## Purpose 가 없었거나 옮기지 않는 OpenSpec(1.6.0)이다: "
             "델타가 옮겨진 changes/archive/<날짜>-<id>/specs/<이름>/spec.md 의 ## Purpose 문장으로 TBD 줄을 바꿔 "
             "archive 커밋에 같이 넣는다. 델타에 Purpose 가 없으면 이 capability 가 무엇을 왜 하는지 50자 이상 새로 쓴다 "
             "(stages.md 4. align 6번)")

@@ -91,7 +91,7 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - uses: actions/setup-node@v4
-        with: { node-version: "20" }
+        with: { node-version: "22" }
       - run: npm i -g @fission-ai/openspec
       # - run: ./gradlew test          # 프로젝트 테스트 → JUnit XML
       - run: git clone --depth 1 --branch v0.2.0 https://github.com/Arrayst/specloop.git /tmp/specloop

@@ -12,6 +12,11 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
         python: ["3.11", "3.13"]
+        openspec: [latest]
+        include:
+          - os: ubuntu-latest   # 옛 동작(델타 Purpose 를 안 옮김)용 한 칸
+            python: "3.11"
+            openspec: "1.6.0"
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -20,7 +25,7 @@ jobs:
           python-version: ${{ matrix.python }}
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
-      - run: npm i -g @fission-ai/openspec
+          node-version: "22"
+      - run: npm i -g @fission-ai/openspec@${{ matrix.openspec }}
       - run: python -m pip install openpyxl   # qa-xlsx 팩 테스트용 (본체는 표준 라이브러리만)
       - run: python -X utf8 -m unittest discover -s tests -v
